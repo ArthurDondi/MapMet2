@@ -45,6 +45,13 @@ params:
   inv_halfwidth: 15              # zoom window = (2 * 15 + 1) px square around the cell centroid (1 px = 1 um)
   inv_markers: !r c("DNA1_Ir193_mean", "GD2_Gd155_mean", "MPO", "CD56", "GATA3", "CD15_Bi209_mean")
   inv_marker_colours: !r c(DNA1 = "blue", GD2 = "green", MPO = "magenta", CD56 = "red", GATA3 = "cyan", CD15 = "yellow")
+  # Cell-type investigation (section "Cell-type investigation"): `ct_inv_n_cells`
+  # random cells of the cell type `ct_inv_celltype` (any sample), one image per
+  # cell with every image channel as a grayscale tile. "" skips the section.
+  ct_inv_celltype: "PDL1+ neuroblast-like Tu"
+  ct_inv_n_cells: 10
+  ct_inv_halfwidth: 15           # tile = (2 * 15 + 1) px square around the cell centroid (1 px = 1 um)
+  ct_inv_ncol: 8                 # tiles per row
 ---
 
 ```{r setup, include=FALSE}
@@ -519,4 +526,76 @@ p_collage <- ggplot(tiles, aes(x, y, fill = fill)) +
 p_collage
 save_plot(p_collage, file.path(inv_dir, paste0(inv_roi, "_cluster_", params$inv_cluster, "_cells_collage.png")),
           width = 1.2 * length(inv_markers) + 1.2, height = 1.2 * length(sel) + 0.6)
+```
+
+## Cell-type investigation
+
+`r params$ct_inv_n_cells` random cells of the cell type **`r params$ct_inv_celltype`** (drawn from all samples) are shown one image per cell: every channel of the image is a grayscale tile (`r 2 * params$ct_inv_halfwidth + 1` x `r 2 * params$ct_inv_halfwidth + 1` px around the cell centroid, same orientation as the images above), black = 0 and white = the channel's 99.9th percentile in that cell's whole ROI, so a tile shows how bright the cell is compared with the rest of its ROI. The red outline marks the cell's segmentation mask; the title gives the ROI, sample, BM sample type and the cell's ObjectNumber. Output: `plots/07_generate_images/celltype_<cell type>/`, one PNG per cell.
+
+```{r celltype-investigation, eval = nzchar(params$ct_inv_celltype), fig.width = 10, fig.height = 8}
+ct_name  <- params$ct_inv_celltype
+ct_cells <- which(as.character(spe$celltype) == ct_name)
+if (!length(ct_cells)) {
+  message("Cell-type investigation skipped: no cell of cell type '", ct_name, "' in spe_04_phenotyping.rds.")
+} else {
+  ct_dir <- paste0("celltype_", gsub("[^A-Za-z0-9]+", "_", gsub("\\+", "plus", ct_name)))
+  set.seed(20261130)
+  ct_sel <- if (length(ct_cells) > params$ct_inv_n_cells) sample(ct_cells, params$ct_inv_n_cells) else ct_cells
+  ct_sel <- ct_sel[order(as.character(spe$sample_id[ct_sel]), spe$ObjectNumber[ct_sel])]
+  sel_tab <- data.frame(cell = seq_along(ct_sel), ROI = as.character(spe$sample_id[ct_sel]),
+                        fm_id = spe$fm_id[ct_sel], timepoint = spe$timepoint[ct_sel],
+                        ObjectNumber = spe$ObjectNumber[ct_sel])
+  print(knitr::kable(sel_tab, row.names = FALSE,
+                     caption = paste0(length(ct_sel), " random cells of ", ct_name, " (", length(ct_cells), " cells in total)")))
+
+  hw  <- params$ct_inv_halfwidth
+  rot <- function(m) EBImage::imageData(EBImage::flip(EBImage::transpose(EBImage::Image(m))))
+  for (roi in unique(sel_tab$ROI)) {
+    loaded <- load_image(roi)
+    dat    <- EBImage::imageData(loaded$img[[1]])
+    mk     <- EBImage::imageData(loaded$masks[[1]])
+    chans  <- channelNames(loaded$img)
+    chans  <- chans[!grepl("^extra_channel_", chans)]
+    # per-channel upper limit over the whole ROI
+    hi <- vapply(chans, function(m) {
+      ch <- dat[, , which(channelNames(loaded$img) == m)[1]]
+      h  <- stats::quantile(ch, 0.999, names = FALSE)
+      if (h > 0) h else max(ch, 1e-9)
+    }, numeric(1))
+    for (i in which(sel_tab$ROI == roi)) {
+      obj <- sel_tab$ObjectNumber[i]
+      pix <- which(mk == obj, arr.ind = TRUE)
+      if (!nrow(pix)) { message("Cell ", obj, " not found in the mask of ", roi, " - skipped."); next }
+      cx <- round(mean(pix[, 1])); cy <- round(mean(pix[, 2]))
+      xr <- .clamp_axis(cx - hw, cx + hw, dim(mk)[1]); yr <- .clamp_axis(cy - hw, cy + hw, dim(mk)[2])
+      xs <- seq(xr[1], xr[2]); ys <- seq(yr[1], yr[2])
+      border <- rot(.outer_border(mk[xs, ys] == obj))
+      tiles <- do.call(rbind, lapply(chans, function(m) {
+        ch <- dat[, , which(channelNames(loaded$img) == m)[1]]
+        v  <- rot(pmin(pmax(ch[xs, ys] / hi[[m]], 0), 1))
+        hex <- grDevices::grey(v)
+        hex[border] <- "#FF0000"
+        data.frame(x = as.vector(row(v)), y = -as.vector(col(v)), fill = hex,
+                   marker = sub("_mean$", "", m))
+      }))
+      tiles$marker <- factor(tiles$marker, levels = sub("_mean$", "", chans))
+      n_row <- ceiling(length(chans) / params$ct_inv_ncol)
+      p_cell <- ggplot(tiles, aes(x, y, fill = fill)) +
+        geom_raster() +
+        scale_fill_identity() +
+        facet_wrap(~ marker, ncol = params$ct_inv_ncol) +
+        coord_equal(expand = FALSE) +
+        labs(title = paste0(ct_name, " - cell ", i, " of ", nrow(sel_tab), ": ", roi, " (", sel_tab$fm_id[i], ", ",
+                            sel_tab$timepoint[i], "), ObjectNumber ", obj),
+             subtitle = "grayscale: 0 to the channel's 99.9th percentile in the ROI; red: cell mask outline") +
+        theme_void() +
+        theme(strip.text = element_text(size = 7), panel.spacing = unit(1, "mm"),
+              plot.title = element_text(size = 9), plot.subtitle = element_text(size = 7),
+              plot.background = element_rect(fill = "white", colour = NA))
+      print(p_cell)
+      save_plot(p_cell, file.path(ct_dir, sprintf("%02d_%s_cell_%s.png", i, roi, obj)),
+                width = 1.15 * params$ct_inv_ncol + 0.4, height = 1.25 * n_row + 0.8)
+    }
+  }
+}
 ```

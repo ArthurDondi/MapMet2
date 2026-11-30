@@ -40,6 +40,11 @@ COL_CELLTYPE <- c(
 
   ## Myeloid
   "granulocytes"              = rgb(  8,  48, 107, maxColorValue = 255),
+  # granulocyte maturity states (04, split on solidity; MapMetSC colors)
+  "myeloblast"                = rgb(  2,   0, 138, maxColorValue = 255),
+  "myelocyte"                 = rgb(217, 217, 217, maxColorValue = 255),
+  "band cell"                 = rgb(169, 189, 210, maxColorValue = 255),
+  "neutrophil"                = rgb(113, 113, 113, maxColorValue = 255),
   "CD14+ MO"                  = rgb( 33, 102, 172, maxColorValue = 255),
   "myeloid cells"             = rgb( 64, 180, 170, maxColorValue = 255),
   "GZMB+ DC/NK cells"         = rgb(107, 174, 214, maxColorValue = 255),
@@ -162,6 +167,23 @@ PALETTE_ALIASES <- c(
   "GD2low Tu"                = "GD2neg Tu",
   "PDL1+ neuroblast-like Tu" = "Ki67+ Tu"
 )
+
+# ---- Granulocyte maturity states (04_phenotyping.Rmd) ----------------------
+# As MapMetSC: the cells of the granulocyte metacluster are split on their raw
+# solidity ("nuclear roundness"): neutrophil < 0.83 <= band cell < 0.93 <=
+# myelocyte < 0.97 <= myeloblast. Names in maturation order (youngest first).
+GRANULOCYTE_STATES     <- c("myeloblast", "myelocyte", "band cell", "neutrophil")
+GRANULOCYTE_THRESHOLDS <- c(band_cell = 0.83, myelocyte = 0.93, myeloblast = 0.97)
+
+# ---- Helper: black or white text, whichever reads better on a fill color ----
+# WCAG relative luminance above 0.179 (equal contrast with black and white)
+# -> black text, otherwise white.
+contrast_text_colour <- function(fill) {
+  rgb01 <- grDevices::col2rgb(fill) / 255
+  lin   <- ifelse(rgb01 <= 0.03928, rgb01 / 12.92, ((rgb01 + 0.055) / 1.055)^2.4)
+  lum   <- 0.2126 * lin[1, ] + 0.7152 * lin[2, ] + 0.0722 * lin[3, ]
+  ifelse(lum > 0.179, "black", "white")
+}
 
 # ---- Helper: complete a named palette for a set of labels -------------------
 # Returns one color per unique label. A label takes the palette color of the

@@ -86,7 +86,9 @@ In this Rmd file, we will
 3. optionally subcluster mixed clusters with a Gaussian mixture model
 4. transfer the MapMetSC cell-type labels with SingleR (optional, as a cross-check and backup annotation)
 5. write a cluster-annotation template (one tab per k) and annotate the clusters of the chosen k into celltypes and metaclusters
-6. define color codes for all celltypes and metaclusters
+6. split the granulocyte metacluster into four maturity states (myeloblast, myelocyte, band cell, neutrophil) on nuclear roundness (solidity), as MapMetSC
+7. define color codes for all celltypes and metaclusters
+8. compare the annotation with the transferred MapMetSC labels, and count the cells per cell type and sample (table and heatmaps)
 
 The annotation is **two-pass**. Phenograph clusters of a BM-only dataset differ from MapMetSC's, so the cluster → cell type table has to be made for MapMet2. On the first run this step writes `<output>/annotation/cluster_annotation_BM_template.xlsx` - an empty first tab `annotation` followed by one tab per k - and stops after the cluster-level plots. Annotate `celltype` and `metacluster` in the tab of the k you choose, copy those rows (with their `k` and `cluster` columns) into the first tab of that same workbook and run again; the workbook is never overwritten. Once GMM subclusters are defined, the annotation is instead read from the first tab `annotations_after_subclustering` of `cluster_annotation_BM_template_subclustering.xlsx`, written next to it; the step stops again until that tab is filled. The phenograph clusters of every k are frozen in `pg_clusters_BM_k<k>.rds`, so the cluster IDs stay valid between the runs. Alternatively, `annotation_fallback = "transfer"` (`MAPMET2_ANNOTATION_FALLBACK=transfer`) uses the SingleR-transferred MapMetSC labels instead.
 
@@ -125,6 +127,30 @@ inter_dirs <- c(Sys.getenv("MAPMET2_INTERMEDIARY", ""),
                 file.path(params$output, "R_intermediary"))
 inter_dirs <- inter_dirs[nzchar(inter_dirs)]
 freeze_dir <- file.path(params$output, "R_intermediary")
+
+# Heatmap of percentages (0-100) with a text label in every tile. d: long data
+# frame with the columns x, y (factors, in display order), pct and label. The
+# fill runs from white (0%) to dark blue (fill_max, default 100%; higher values
+# are drawn as fill_max); the label is black or white, whichever reads better on
+# the tile. Facets can be added to the result.
+PCT_COLOURS <- grDevices::colorRampPalette(RColorBrewer::brewer.pal(9, "Blues"))(101)
+pct_heatmap <- function(d, title, subtitle = NULL, xlab = NULL, ylab = NULL,
+                        fill_name = "%", text_size = 2.2, fill_max = 100) {
+  fill_max   <- max(fill_max, 1e-9)
+  d$text_col <- contrast_text_colour(PCT_COLOURS[pmin(pmax(round(100 * d$pct / fill_max), 0), 100) + 1])
+  ggplot(d, aes(x, y, fill = pmin(pct, fill_max))) +
+    geom_tile(colour = "grey85", linewidth = 0.2) +
+    geom_text(aes(label = label, colour = text_col), size = text_size, lineheight = 0.85) +
+    scale_fill_gradientn(colours = PCT_COLOURS, limits = c(0, fill_max), name = fill_name) +
+    scale_colour_identity() +
+    scale_x_discrete(expand = c(0, 0)) +
+    scale_y_discrete(expand = c(0, 0)) +
+    labs(title = title, subtitle = subtitle, x = xlab, y = ylab) +
+    theme_minimal(base_size = 9) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1), panel.grid = element_blank(),
+          plot.title = element_text(face = "bold"), plot.title.position = "plot",
+          plot.margin = margin(5.5, 5.5, 5.5, 40))   # room for the first rotated x label
+}
 ```
 
 ## Read data
@@ -667,16 +693,19 @@ if (!nzchar(ref_path)) {
     pred_shared <- spe[, names(truth)]$celltype_transfer
     message(sprintf("Label transfer vs MapMetSC labels on %d held-out shared (control BM) cells: %.1f%% agreement.",
                     length(truth), 100 * mean(pred_shared == truth)))
-    conf <- as.data.frame(table(MapMetSC = truth, transferred = pred_shared)) %>%
-      group_by(MapMetSC) %>% mutate(pct = 100 * Freq / sum(Freq)) %>% ungroup()
-    p_conf <- ggplot(conf, aes(transferred, MapMetSC, fill = pct)) +
-      geom_tile() +
-      scale_fill_viridis_c(name = "% of row") +
-      theme_minimal() +
-      theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
-      labs(title = "Label transfer on held-out shared control BM cells",
-           x = "transferred label (SingleR)", y = "MapMetSC label")
-    save_plot(p_conf, "label_transfer_agreement_shared_cells.pdf", width = 10, height = 8)
+    conf <- as.data.frame(table(y = truth, x = pred_shared)) %>%
+      group_by(y) %>% mutate(n_row = sum(Freq), pct = 100 * Freq / pmax(n_row, 1)) %>% ungroup() %>%
+      filter(n_row > 0) %>%
+      mutate(label = ifelse(Freq > 0, round(pct), ""),
+             y = factor(paste0(y, " (n = ", n_row, ")")))
+    conf$y <- factor(conf$y, levels = rev(sort(levels(droplevels(conf$y)))))
+    p_conf <- pct_heatmap(conf,
+      title = "Check of the label transfer on the control BM cells (also annotated in MapMetSC)",
+      subtitle = paste0("Control BM cells not used as SingleR reference. Row: their MapMetSC cell type; column: the label SingleR ",
+                        "transferred to them.\nTile = % of the row's cells (rows sum to 100%); a perfect transfer is the diagonal. ",
+                        sprintf("Agreement: %.1f%% of %d cells.", 100 * mean(pred_shared == truth), length(truth))),
+      xlab = "label transferred by SingleR", ylab = "MapMetSC cell type", fill_name = "% of row")
+    save_plot(p_conf, "label_transfer_agreement_shared_cells.pdf", width = 12, height = 9)
     print(p_conf)
   }
 
@@ -696,17 +725,17 @@ if (!nzchar(ref_path)) {
   # Composition of each phenograph cluster in transferred cell types, per k
   for (k in k_values) {
     col_k <- paste0("pg_clusters_k", k)
-    comp <- as.data.frame(table(cluster = colData(spe)[[col_k]], transferred = spe$celltype_transfer)) %>%
-      group_by(cluster) %>% mutate(pct = 100 * Freq / sum(Freq)) %>% ungroup() %>%
-      mutate(cluster = factor(cluster, levels = get_cluster_levels(colData(spe)[[col_k]])))
-    p_comp <- ggplot(comp, aes(transferred, cluster, fill = pct)) +
-      geom_tile() +
-      scale_fill_viridis_c(name = "% of cluster") +
-      theme_minimal() +
-      theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
-      labs(title = paste0("Transferred MapMetSC cell types per phenograph cluster (k = ", k, ")"),
-           x = "transferred label (SingleR)", y = "phenograph cluster")
-    save_plot(p_comp, paste0("label_transfer_per_cluster_k", k, ".pdf"), width = 12, height = 10)
+    comp <- as.data.frame(table(y = colData(spe)[[col_k]], x = spe$celltype_transfer)) %>%
+      group_by(y) %>% mutate(pct = 100 * Freq / sum(Freq)) %>% ungroup() %>%
+      mutate(label = ifelse(Freq > 0, round(pct), ""),
+             y = factor(y, levels = rev(get_cluster_levels(colData(spe)[[col_k]]))))
+    n_cl <- nlevels(comp$y)
+    p_comp <- pct_heatmap(comp,
+      title = paste0("MapMetSC labels transferred (SingleR) to the cells of each phenograph cluster (k = ", k, ")"),
+      subtitle = "Tile = % of the cluster's cells that received this MapMetSC cell type (rows sum to 100%).",
+      xlab = "MapMetSC cell type transferred by SingleR", ylab = "phenograph cluster",
+      fill_name = "% of cluster", text_size = 1.8)
+    save_plot(p_comp, paste0("label_transfer_per_cluster_k", k, ".pdf"), width = 13, height = max(6, 0.22 * n_cl + 3))
     print(p_comp)
   }
 }
@@ -950,6 +979,103 @@ knitr::knit_exit()
 
 Cell types and metaclusters are now assigned (source: `r annotation_source`).
 
+## Granulocyte maturity states
+
+As in MapMetSC, the cells of the **granulocyte metacluster** are re-classified into four maturity states based on manually set thresholds on their nuclear roundness, measured as the raw steinbock `solidity` (MapMetSC applies the same cut-offs to `spe$solidity`; the min-max-scaled `solidity_clipped` is used for the bubble-plot roundness only):
+
+| state | solidity |
+|---|---|
+| myeloblast | ≥ `r GRANULOCYTE_THRESHOLDS[["myeloblast"]]` |
+| myelocyte | `r GRANULOCYTE_THRESHOLDS[["myelocyte"]]` ≤ solidity < `r GRANULOCYTE_THRESHOLDS[["myeloblast"]]` |
+| band cell | `r GRANULOCYTE_THRESHOLDS[["band_cell"]]` ≤ solidity < `r GRANULOCYTE_THRESHOLDS[["myelocyte"]]` |
+| neutrophil | < `r GRANULOCYTE_THRESHOLDS[["band_cell"]]` |
+
+The four states become the cell types of these cells, and `granulocytes` is their metacluster. The cell type they had before the split is kept in `celltype_before_maturity`. The histograms below show the solidity of these cells with the three thresholds, to check whether the split follows the shape of the distribution. They are saved to `plots/04_phenotyping/granulocyte_maturity/`.
+
+```{r granulocyte-maturity, fig.width = 10, fig.height = 4.5}
+spe$celltype_before_maturity <- spe$celltype
+meta_chr  <- as.character(spe$metacluster)
+gran_meta <- unique(meta_chr[!is.na(meta_chr) & norm_label(meta_chr) == "granulocyte"])
+if (length(gran_meta)) {
+  in_gran <- meta_chr %in% gran_meta
+  gran_by <- paste0("metacluster '", paste(gran_meta, collapse = "', '"), "'")
+} else {
+  # no granulocyte metacluster: fall back to the granulocyte cell type
+  ct_chr  <- as.character(spe$celltype)
+  in_gran <- !is.na(ct_chr) & norm_label(ct_chr) == "granulocyte"
+  gran_by <- "celltype 'granulocytes' (no granulocyte metacluster in the annotation)"
+}
+message("[04_phenotyping] granulocyte maturity split: ", sum(in_gran), " cells of the ", gran_by)
+
+if (any(in_gran)) {
+  thr <- GRANULOCYTE_THRESHOLDS
+  sol <- as.numeric(spe$solidity)
+  state <- cut(sol, breaks = c(-Inf, thr[["band_cell"]], thr[["myelocyte"]], thr[["myeloblast"]], Inf),
+               labels = rev(GRANULOCYTE_STATES), right = FALSE)   # [a, b): lower bound included
+  spe$celltype[in_gran]    <- as.character(state[in_gran])
+  spe$metacluster[in_gran] <- "granulocytes"
+
+  gran <- data.frame(solidity  = sol[in_gran],
+                     state     = factor(as.character(state[in_gran]), levels = GRANULOCYTE_STATES),
+                     timepoint = factor(spe$timepoint[in_gran], levels = tp_levels),
+                     before    = as.character(spe$celltype_before_maturity[in_gran]))
+  col_states <- COL_CELLTYPE[GRANULOCYTE_STATES]
+
+  # cells and % per state, overall and per BM sample type
+  st_n   <- table(gran$state)
+  st_tab <- as.data.frame.matrix(table(gran$timepoint, gran$state))
+  st_tab <- rbind(all = colSums(st_tab), st_tab)
+  st_pct <- round(100 * st_tab / pmax(rowSums(st_tab), 1), 1)
+  st_out <- data.frame(group = rownames(st_tab), n_granulocytes = rowSums(st_tab),
+                       setNames(st_tab, paste0("n_", colnames(st_tab))),
+                       setNames(st_pct, paste0("pct_", colnames(st_pct))), check.names = FALSE)
+  write.csv(st_out, file.path(table_dir, "granulocyte_maturity_states.csv"), row.names = FALSE)
+  print(knitr::kable(st_out, row.names = FALSE,
+                     caption = "Granulocyte maturity states: cells and % of the granulocytes, all samples and per BM sample type"))
+
+  # histogram of the raw solidity, bars filled by state, thresholds as dashed lines
+  x_lo   <- max(0, stats::quantile(gran$solidity, 0.001, na.rm = TRUE) - 0.01)
+  thr_df <- data.frame(x = unname(thr), label = paste0(" ", unname(thr)))
+  lab_df <- data.frame(state = factor(GRANULOCYTE_STATES, levels = GRANULOCYTE_STATES),
+                       x = c(mean(c(thr[["myeloblast"]], 1)), mean(thr[c("myelocyte", "myeloblast")]),
+                             mean(thr[c("band_cell", "myelocyte")]), mean(c(x_lo, thr[["band_cell"]]))))
+  lab_df$label <- paste0(lab_df$state, "\nn = ", format(as.integer(st_n[as.character(lab_df$state)]), big.mark = ",", trim = TRUE),
+                         "\n(", round(100 * as.integer(st_n[as.character(lab_df$state)]) / nrow(gran), 1), "%)")
+  hist_gran <- function(d, title) {
+    ggplot(d, aes(solidity, fill = state)) +
+      geom_histogram(binwidth = 0.0025, boundary = thr[["myeloblast"]], colour = NA) +
+      geom_vline(data = thr_df, aes(xintercept = x), linetype = "dashed", linewidth = 0.4) +
+      scale_fill_manual(values = col_states, drop = FALSE, name = NULL) +
+      coord_cartesian(xlim = c(x_lo, 1)) +
+      labs(x = "solidity (nuclear roundness)", y = "cells", title = title) +
+      theme_classic(base_size = 10) +
+      theme(legend.position = "top")
+  }
+  p_gh <- hist_gran(gran, paste0("Granulocytes (", format(nrow(gran), big.mark = ","), " cells): solidity and maturity thresholds")) +
+    geom_text(data = lab_df, aes(x = x, y = Inf, label = label), inherit.aes = FALSE,
+              vjust = 1.1, size = 2.8, lineheight = 0.9) +
+    geom_label(data = thr_df, aes(x = x, y = -Inf, label = x), inherit.aes = FALSE,
+               vjust = -0.3, size = 2.6, label.size = 0, fill = "white", alpha = 0.85) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.3)))
+  print(p_gh)
+  save_plot(p_gh, "granulocyte_solidity_histogram.pdf", width = 10, height = 4.5, subdir = "granulocyte_maturity")
+
+  # per BM sample type (own y scale), and per cell type before the split
+  p_gh_tp <- hist_gran(gran, "Granulocyte solidity per BM sample type") +
+    facet_wrap(~ timepoint, ncol = 1, scales = "free_y", strip.position = "right")
+  print(p_gh_tp)
+  save_plot(p_gh_tp, "granulocyte_solidity_histogram_by_timepoint.pdf", width = 10,
+            height = 1.6 * nlevels(droplevels(gran$timepoint)) + 1.2, subdir = "granulocyte_maturity")
+  if (length(unique(gran$before)) > 1) {
+    p_gh_ct <- hist_gran(gran, "Granulocyte solidity per annotated cell type (before the split)") +
+      facet_wrap(~ before, ncol = 1, scales = "free_y", strip.position = "right")
+    print(p_gh_ct)
+    save_plot(p_gh_ct, "granulocyte_solidity_histogram_by_celltype.pdf", width = 10,
+              height = 1.6 * length(unique(gran$before)) + 1.2, subdir = "granulocyte_maturity")
+  }
+}
+```
+
 ## Assign colors
 Finally, we assign colors to all celltypes and metaclusters. Names that are also MapMetSC cell types / metaclusters keep the MapMetSC colors (`00_MapMet_color_code.R`); new names get a fixed color from the shared qualitative palette.
 
@@ -981,7 +1107,7 @@ if (nrow(unmatched)) {
 ```
 
 ## Visualizations
-For visualization purpose, we give the celltypes a meaningful order. If a `celltype_order_BM.csv` (`;`-separated, columns `order;celltype`, as MapMetSC's `celltype_order.csv`) is found in the R_intermediary folders or `params$input`, it sets the order; otherwise celltypes are ordered by metacluster (MapMetSC metacluster order) and then alphabetically.
+For visualization purpose, we give the celltypes a meaningful order. If a `celltype_order_BM.csv` (`;`-separated, columns `order;celltype`, as MapMetSC's `celltype_order.csv`) is found in the R_intermediary folders or `params$input`, it sets the order (cell types missing from it are placed last); otherwise celltypes are ordered by metacluster (MapMetSC metacluster order) and then alphabetically, except the granulocyte maturity states, which are in maturation order (myeloblast, myelocyte, band cell, neutrophil).
 
 ```{r order-celltypes}
 strip_order_prefix <- function(x) sub("^[0-9]+_", "", x)
@@ -994,18 +1120,62 @@ if (!is.null(order_file)) {
   celltype_prefixed <- recode(spe$celltype, !!!codes)            # e.g. "01_CD44+ Tu"
   ordered_levels    <- strip_order_prefix(sort(unique(celltype_prefixed)))
   message("Celltype order from ", order_file)
+  not_in_file <- setdiff(unique(spe$celltype), clusternames_ordered$celltype)
+  if (length(not_in_file))
+    message("Cell types not in ", order_file, " (placed last): ", paste(not_in_file, collapse = ", "))
 } else {
   ct_meta <- as.data.frame(colData(spe)) %>%
     count(celltype, metacluster) %>%
     group_by(celltype) %>% slice_max(n, n = 1, with_ties = FALSE) %>% ungroup()
   meta_order <- c(intersect(names(COL_METACLUSTER), ct_meta$metacluster),
                   sort(setdiff(ct_meta$metacluster, names(COL_METACLUSTER))))
-  ordered_levels <- ct_meta$celltype[order(match(ct_meta$metacluster, meta_order), ct_meta$celltype)]
+  # granulocyte maturity states in maturation order, the others alphabetically
+  ordered_levels <- ct_meta$celltype[order(match(ct_meta$metacluster, meta_order),
+                                           match(ct_meta$celltype, GRANULOCYTE_STATES), ct_meta$celltype)]
 }
 spe$celltype_ordered <- factor(spe$celltype, levels = ordered_levels)
 
 # col_celltype is keyed by the same (unprefixed) names, so reuse it.
 metadata(spe)$color_vectors$col_celltype_ordered <- metadata(spe)$color_vectors$col_celltype
+```
+
+### Annotated cell types vs transferred MapMetSC labels
+
+When the label transfer ran, the heatmaps below compare the final MapMet2 annotation (rows, including the granulocyte maturity states) with the MapMetSC cell types that SingleR transferred to the same cells (columns). Each tile is the % of the cells of the row's MapMet2 cell type that received that MapMetSC label, so every row sums to 100%; the number of cells of each row is in its label. The same comparison is drawn at the metacluster level. Saved as `label_transfer_vs_annotation_celltype.pdf` and `label_transfer_vs_annotation_metacluster.pdf`.
+
+```{r label-transfer-vs-annotation, eval = exists("transfer_ok") && isTRUE(transfer_ok), fig.width = 14, fig.height = 10}
+# columns in MapMetSC palette order, then any other label alphabetically
+col_order <- function(x, pal) { x <- unique(as.character(x)); c(intersect(names(pal), x), sort(setdiff(x, names(pal)))) }
+transfer_vs_annotation <- function(annot, transferred, row_levels, pal, what) {
+  d <- as.data.frame(table(y = factor(annot, levels = row_levels),
+                           x = factor(transferred, levels = col_order(transferred, pal)))) %>%
+    group_by(y) %>% mutate(n_row = sum(Freq), pct = 100 * Freq / pmax(n_row, 1)) %>% ungroup() %>%
+    filter(n_row > 0) %>%
+    mutate(label = ifelse(Freq > 0, round(pct), ""))
+  row_lab <- d %>% distinct(y, n_row) %>%
+    mutate(lab = paste0(y, " (n = ", format(n_row, big.mark = ",", trim = TRUE), ")"))
+  d$y <- factor(row_lab$lab[match(d$y, row_lab$y)], levels = rev(row_lab$lab[order(match(row_lab$y, row_levels))]))
+  p <- pct_heatmap(d,
+    title = paste0("MapMet2 ", what, "s (annotation) vs MapMetSC ", what, "s transferred by SingleR"),
+    subtitle = paste0("Row: the annotated MapMet2 ", what, " (n = cells). Column: the MapMetSC ", what,
+                      " that SingleR transferred to these cells.\nTile = % of the row's cells (rows sum to 100%)."),
+    xlab = paste0("transferred MapMetSC ", what, " (SingleR)"), ylab = paste0("annotated MapMet2 ", what),
+    fill_name = "% of row")
+  list(plot = p, n_x = nlevels(d$x), n_y = nlevels(d$y))
+}
+
+tv_ct <- transfer_vs_annotation(spe$celltype, spe$celltype_transfer, levels(spe$celltype_ordered),
+                                COL_CELLTYPE, "cell type")
+print(tv_ct$plot)
+save_plot(tv_ct$plot, "label_transfer_vs_annotation_celltype.pdf",
+          width = 0.42 * tv_ct$n_x + 5, height = 0.3 * tv_ct$n_y + 3)
+
+meta_levels <- col_order(spe$metacluster, COL_METACLUSTER)
+tv_mc <- transfer_vs_annotation(spe$metacluster, spe$metacluster_transfer, meta_levels,
+                                COL_METACLUSTER, "metacluster")
+print(tv_mc$plot)
+save_plot(tv_mc$plot, "label_transfer_vs_annotation_metacluster.pdf",
+          width = 0.5 * tv_mc$n_x + 5, height = 0.35 * tv_mc$n_y + 3)
 ```
 
 As a last step, we generate UMAP and bubble plots for the final celltypes/metaclusters.
@@ -1128,6 +1298,51 @@ write.csv(ct_counts, counts_file, row.names = FALSE)
 message("Wrote ", counts_file)
 knitr::kable(ct_counts[, c("celltype", "total", paste0("total_", tp_present))], row.names = FALSE,
              caption = paste0("Cells per cell type and BM sample type (", nrow(smp), " samples; per-sample columns in the CSV)"))
+```
+
+The same counts as heatmaps, with the cell types as columns: each tile shows the **number of cells** and is colored by the **% of that cell type's cells** found in the row (each column sums to 100%), so one can read where each cell type comes from. With many samples these % are small, so in the per-sample heatmap the color scale ends at the largest % of the figure (darkest blue). The column labels give the cells of each cell type. Two versions: one row per sample, grouped by BM sample type (`celltype_counts_per_sample_heatmap.pdf`), and one row per BM sample type (`celltype_counts_per_timepoint_heatmap.pdf`, tiles: cells and %).
+
+```{r celltype-counts-heatmap, fig.width = 16, fig.height = max(6, 0.13 * nrow(smp) + 3)}
+ct_cnt  <- as.matrix(per_sample)                                   # cell types x samples
+ct_tot  <- rowSums(ct_cnt)
+ct_keep <- ct_tot > 0
+ct_lab  <- setNames(paste0(rownames(ct_cnt), " (n = ", format(ct_tot, big.mark = ",", trim = TRUE), ")"), rownames(ct_cnt))
+long_counts <- function(cnt, row_ids, row_group) {
+  cnt <- cnt[ct_keep, , drop = FALSE]
+  pct <- 100 * cnt / pmax(rowSums(cnt), 1)                         # % of each cell type (column of the heatmap)
+  data.frame(x = factor(ct_lab[rownames(cnt)][row(cnt)], levels = ct_lab[rownames(cnt)]),
+             row_id = row_ids[col(cnt)], n = as.vector(cnt), pct = as.vector(pct),
+             group = factor(row_group[col(cnt)], levels = tp_present), stringsAsFactors = FALSE)
+}
+
+# one row per sample (rows labelled by fm_id, grouped by BM sample type)
+hm_s <- long_counts(ct_cnt, smp$fm_id, smp$timepoint)
+hm_s$y     <- factor(hm_s$row_id, levels = rev(smp$fm_id))
+hm_s$label <- ifelse(hm_s$n > 0, hm_s$n, "")
+p_hm_s <- pct_heatmap(hm_s,
+    title = "Cells per cell type and sample",
+    subtitle = paste0("Number = cells; color = % of the cell type's cells in this sample (each column sums to 100%;\n",
+                      "the color scale ends at the largest %, ", round(max(hm_s$pct)), "%)."),
+    ylab = "sample (fm_id)", fill_name = "% of\ncell type", text_size = 1.5, fill_max = max(hm_s$pct)) +
+  facet_grid(group ~ ., scales = "free_y", space = "free_y", switch = "y") +
+  theme(strip.placement = "outside", strip.text.y.left = element_text(angle = 0, face = "bold"),
+        axis.text.y = element_text(size = 5), panel.spacing.y = unit(1.5, "mm"))
+print(p_hm_s)
+save_plot(p_hm_s, "celltype_counts_per_sample_heatmap.pdf",
+          width = 0.45 * sum(ct_keep) + 3, height = 0.13 * nrow(smp) + 3)
+
+# one row per BM sample type
+tp_cnt <- matrix(subtotals, nrow = nrow(per_sample), dimnames = list(rownames(per_sample), tp_present))
+hm_t <- long_counts(tp_cnt, tp_present, tp_present)
+hm_t$y     <- factor(hm_t$row_id, levels = rev(tp_present))
+hm_t$label <- ifelse(hm_t$n > 0, paste0(format(hm_t$n, big.mark = ",", trim = TRUE), "\n(", round(hm_t$pct), "%)"), "")
+p_hm_t <- pct_heatmap(hm_t,
+    title = "Cells per cell type and BM sample type",
+    subtitle = "Number = cells (% of the cell type's cells); color = that % (each column sums to 100%).",
+    ylab = "BM sample type", fill_name = "% of\ncell type", text_size = 2.4)
+print(p_hm_t)
+save_plot(p_hm_t, "celltype_counts_per_timepoint_heatmap.pdf",
+          width = 0.55 * sum(ct_keep) + 3, height = 0.45 * length(tp_present) + 3)
 ```
 
 ## Tumor cells per sample

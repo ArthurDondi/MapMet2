@@ -9,8 +9,6 @@ editor_options:
 params:
   input: !r Sys.getenv("MAPMET2_INPUT", "/mnt/data/input_all")
   output: !r Sys.getenv("MAPMET2_OUTPUT", "/mnt/data/output_mapmet2")
-  # TRUE: all BM samples incl. the normal control BM; FALSE: NB-patient samples only
-  include_controls: FALSE
   # Composition the samples are clustered on: "all" (all cell types),
   # "immune" (immune cell types, within the immune cells), "tcell" (T-cell
   # types, within the cells of the "T cells" metacluster), "metacluster" (all
@@ -31,22 +29,28 @@ params:
 ---
 
 ```{r setup, include=FALSE}
-variant  <- paste0(params$cluster_on, "_", if (isTRUE(params$include_controls)) "with_controls" else "without_controls")
+# The variant is the composition the samples are clustered on. Its outputs are
+# split in two subfolders:
+#   across_timepoints/ - the patient samples of all timepoints clustered
+#                        together (cellular communities; no control BM)
+#   within_timepoint/  - each BM sample type clustered on its own (control BM included)
+variant  <- params$cluster_on
 plot_dir <- file.path(params$output, "plots/05.1_BM_cellularcomm", variant)
-if (!dir.exists(plot_dir)) {
-  dir.create(plot_dir, recursive = TRUE)
-}
+ACROSS   <- "across_timepoints"
+WITHIN   <- "within_timepoint"
+for (sd in c(ACROSS, WITHIN)) dir.create(file.path(plot_dir, sd), recursive = TRUE, showWarnings = FALSE)
 
 # CSV tables: <output>/tables/<same subfolder as the plots>
 table_dir <- sub("/plots/", "/tables/", paste0(plot_dir, "/"), fixed = TRUE)
 table_dir <- sub("/$", "", table_dir)
-dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(table_dir, ACROSS), recursive = TRUE, showWarnings = FALSE)
 
 date_prefix <- format(Sys.Date(), "%Y%m%d")
 
-# Save a plot (ggplot / patchwork / grob) as PDF or PNG, by file extension
-save_plot <- function(plot_obj, filename, width = 8, height = 6, dpi = 300) {
-  full_path <- file.path(plot_dir, paste0(date_prefix, "_", filename))
+# Save a plot (ggplot / patchwork / grob) as PDF or PNG, by file extension, in
+# plot_dir/<subdir>
+save_plot <- function(plot_obj, filename, width = 8, height = 6, dpi = 300, subdir = ACROSS) {
+  full_path <- file.path(plot_dir, subdir, paste0(date_prefix, "_", filename))
   if (inherits(plot_obj, "ggplot")) {
     ggsave(full_path, plot = plot_obj, width = width, height = height, dpi = dpi,
            bg = "white", limitsize = FALSE)
@@ -73,9 +77,14 @@ knitr::opts_chunk$set(
 
 # Cellular communities in bone-marrow samples {#bm-cellularcomm}
 
-Adapted from MapMetSC's `05.1_PT_DE_cellularcomm.Rmd`, which clusters diagnostic primary tumors on their tumor cell-type composition. Here we cluster **bone-marrow samples** on the composition of `r c(all = "**all their cell types**", immune = "their **immune cell types** (within the immune cells)", tcell = "their **T-cell types** (within the T cells)", metacluster = "their **metaclusters** (all cells)", immune_metacluster = "their **immune metaclusters** (within the immune cells)")[[params$cluster_on]]`. This report is the variant **`r variant`**: `r if (isTRUE(params$include_controls)) "all BM samples, including the normal control BM" else "the NB-patient BM samples only (DE, T1, T2, REL), without the normal control BM"`.
+Adapted from MapMetSC's `05.1_PT_DE_cellularcomm.Rmd`, which clusters diagnostic primary tumors on their tumor cell-type composition. Here we cluster **bone-marrow samples** on the composition of `r c(all = "**all their cell types**", immune = "their **immune cell types** (within the immune cells)", tcell = "their **T-cell types** (within the T cells)", metacluster = "their **metaclusters** (all cells)", immune_metacluster = "their **immune metaclusters** (within the immune cells)")[[params$cluster_on]]`. This report is the variant **`r variant`**. The samples are clustered twice on that composition:
 
-The combined figures stack the sample dendrogram, the composition used for the clustering, the BM sample type (timepoint), the community, the patient-level genetic / clinical tracks, the age at diagnosis and the tumor / immune heterogeneity (Shannon entropy), and the tumor, immune and metacluster compositions (clustered on immune or T-cell types, the all-cell-type composition replaces the immune one, so every variant has the same panels); a second version groups the samples by BM sample type and orders them by clustering within each group.
+* **across timepoints** (`across_timepoints/`): the NB-patient BM samples of all timepoints (DE, T1, T2, REL) clustered together. Their dendrogram is cut into the **cellular communities** compared in 05.2. The normal control BM is not part of this clustering;
+* **within each timepoint** (`within_timepoint/`): the samples of each BM sample type clustered on their own, the normal control BM included, to show the heterogeneity inside each group.
+
+Plots are written to `plots/05.1_BM_cellularcomm/<variant>/across_timepoints/` or `.../within_timepoint/`, CSV tables to the same folders under `tables/`.
+
+The combined figures stack the sample dendrogram, the composition used for the clustering, the BM sample type (timepoint), the community, the patient-level genetic / clinical tracks, the age at diagnosis and the tumor / immune heterogeneity (Shannon entropy), and the tumor, immune and metacluster compositions (clustered on immune or T-cell types, the all-cell-type composition replaces the immune one, so every variant has the same panels); a second version (within each timepoint) groups the samples by BM sample type, control BM included, and orders them by clustering within each group.
 
 ## Load libraries
 <details>
@@ -108,7 +117,8 @@ ct_levels       <- levels(spe$celltype_ordered)
 cells <- as.data.frame(colData(spe))[, c("fm_id", "sample_id", "patient_id", "timepoint", "celltype", "metacluster",
                                          "MYCN_amp", "X1p_loss", "progression", "age_diag")]
 cells$celltype <- factor(as.character(cells$celltype), levels = ct_levels)
-if (!isTRUE(params$include_controls)) cells <- cells[cells$timepoint != "control", ]
+# All samples, control BM included: the controls are clustered within their own
+# group (within each timepoint) but not across timepoints (communities)
 rm(spe); invisible(gc())
 
 # ROIs (images, sample_id) per sample, before any sample is left out
@@ -150,7 +160,7 @@ if (length(too_small))
 cells <- cells[!cells$fm_id %in% too_small, ]
 ```
 
-The data contain `r length(unique(cells$fm_id))` samples (`r length(too_small)` left out with too few cells).
+The data contain `r length(unique(cells$fm_id))` samples, `r sum(!duplicated(cells$fm_id) & cells$timepoint == "control")` of them normal control BM (`r length(too_small)` left out with too few cells).
 
 ## Sample-level metadata
 
@@ -192,7 +202,7 @@ knitr::kable(as.data.frame(table(timepoint = samples$timepoint), responseName = 
 
 ## Clustering input
 
-As in MapMetSC, per-sample proportions are compositional, so we add a per-sample pseudocount (`CLR_PSEUDO` cells / cells of the sample) and apply a centered log-ratio (CLR) transformation; the samples are then clustered hierarchically with **Euclidean distance and Ward.D2 linkage** (`hclust(method = "ward.D2")`).
+As in MapMetSC, per-sample proportions are compositional, so we add a per-sample pseudocount (`CLR_PSEUDO` cells / cells of the sample) and apply a centered log-ratio (CLR) transformation; the samples are then clustered hierarchically with **Euclidean distance and Ward.D2 linkage** (`hclust(method = "ward.D2")`). The CLR of the clustering across timepoints is computed on the patient samples only (on the cell types present in them); the clustering within each timepoint uses a CLR computed on all samples, control BM included.
 
 ```{r clr}
 set.seed(20231103)
@@ -202,11 +212,18 @@ linkage    <- "ward.D2"
 CLR_PSEUDO <- 0.5
 
 clust_cells <- if (!is.null(clust_meta)) cells[cells$metacluster %in% clust_meta, ] else cells
-counts_ct <- as.matrix(table(factor(clust_cells$fm_id, levels = samples$fm_id), droplevels(factor(clust_cells[[clust_var]]))))
-counts_ct <- counts_ct[, colSums(counts_ct) > 0, drop = FALSE]
-prop_ct   <- counts_ct / rowSums(counts_ct)
-cmat_adj  <- sweep(prop_ct, 1, CLR_PSEUDO / rowSums(counts_ct), "+")
-clr_df    <- t(apply(cmat_adj, 1, function(x) log(x) - mean(log(x))))
+# CLR of the composition of the samples `ids`, on the categories present in them
+clr_of <- function(ids) {
+  d <- clust_cells[clust_cells$fm_id %in% ids, ]
+  counts_ct <- as.matrix(table(factor(d$fm_id, levels = ids), droplevels(factor(d[[clust_var]]))))
+  counts_ct <- counts_ct[, colSums(counts_ct) > 0, drop = FALSE]
+  prop_ct   <- counts_ct / rowSums(counts_ct)
+  cmat_adj  <- sweep(prop_ct, 1, CLR_PSEUDO / rowSums(counts_ct), "+")
+  t(apply(cmat_adj, 1, function(x) log(x) - mean(log(x))))
+}
+patient_ids <- samples$fm_id[samples$timepoint != "control"]
+clr_df  <- clr_of(patient_ids)    # across timepoints: patient samples only
+clr_all <- clr_of(samples$fm_id)  # within each timepoint: all samples, control BM included
 
 dist_matrix <- dist(clr_df, method = distance)
 hc <- hclust(dist_matrix, method = linkage)
@@ -266,7 +283,7 @@ stab_k <- if (any(stab_min >= 0.75)) max(k_range[stab_min >= 0.75]) else gap_k
 knitr::kable(k_diag, digits = 3,
              caption = paste0("Best k: bootstrap stability (largest k with all Jaccard >= 0.75) = ", stab_k,
                               ", gap statistic (firstSEmax) = ", gap_k, ", silhouette = ", sil_k))
-write.csv(k_diag, file.path(table_dir, paste0(date_prefix, "_n_communities_criteria.csv")), row.names = FALSE)
+write.csv(k_diag, file.path(table_dir, ACROSS, paste0(date_prefix, "_n_communities_criteria.csv")), row.names = FALSE)
 
 n_comm <- if (identical(as.character(params$n_communities), "auto")) stab_k else as.integer(params$n_communities)
 n_comm <- max(2L, as.integer(n_comm))   # at least 2 communities
@@ -292,7 +309,7 @@ save_plot(p_k, "n_communities_criteria.pdf", width = 12, height = 4)
 
 ## Cluster cellular communities
 
-The dendrogram is cut into `r n_comm` communities, numbered by size (community 1 is the largest).
+The dendrogram of the patient samples (across timepoints) is cut into `r n_comm` communities, numbered by size (community 1 is the largest). The control BM samples have no community.
 
 ```{r cluster-communities}
 # Reorder leaves so the larger community sorts to the left (branch swaps only)
@@ -303,14 +320,15 @@ names(comm_rank_by_size) <- names(comm_sizes)
 hc <- as.hclust(reorder(as.dendrogram(hc), wts = unname(comm_rank_by_size[as.character(comm_membership)]),
                         agglo.FUN = mean))
 
-# Community numbers by size: the largest is community 1
+# Community numbers by size: the largest is community 1 (NA for the control BM)
 samples$community <- factor(unname(comm_rank_by_size[as.character(cutree(hc, k = n_comm)[samples$fm_id])]))
+comm_samples <- samples[!is.na(samples$community), ]   # patient samples
 clustered_samples <- rownames(clr_df)[hc$order]
 community_levels  <- levels(samples$community)
 community_palette <- setNames(viridisLite::viridis(max(8, length(community_levels)))[seq_along(community_levels)],
                               community_levels)
 
-knitr::kable(as.data.frame.matrix(table(community = samples$community, timepoint = samples$timepoint)),
+knitr::kable(as.data.frame.matrix(table(community = comm_samples$community, timepoint = droplevels(comm_samples$timepoint))),
              caption = "Samples per community and BM sample type")
 ```
 
@@ -319,7 +337,7 @@ We save each sample's community with its metadata for the downstream analyses (0
 ```{r save-communities}
 out_tab <- samples[clustered_samples, ]
 out_tab$cluster_on <- params$cluster_on
-write.csv(out_tab, file.path(table_dir, paste0("communities_BM_", variant, ".csv")), row.names = FALSE)
+write.csv(out_tab, file.path(table_dir, ACROSS, paste0("communities_BM_", variant, ".csv")), row.names = FALSE)
 saveRDS(out_tab, file.path(params$output, paste0("communities_BM_", variant, ".rds")))
 ```
 
@@ -327,7 +345,7 @@ saveRDS(out_tab, file.path(params$output, paste0("communities_BM_", variant, ".r
 
 ```{r dendrogram, fig.height=6, fig.width=10}
 p_dend_plain <- ggdendrogram(hc, labels = length(clustered_samples) <= 80) +
-  ggtitle(paste0("Samples clustered on: ", clust_title, " (CLR, ", distance, ", ", linkage, ")"))
+  ggtitle(paste0("Patient samples clustered across timepoints on: ", clust_title, " (CLR, ", distance, ", ", linkage, ")"))
 p_dend_plain
 save_plot(p_dend_plain, "dendrogram.pdf", width = 10, height = 6)
 ```
@@ -342,7 +360,7 @@ pie_vars <- list(timepoint = list(title = "BM sample", cols = COL_TIMEPOINT),
                  loss1p    = list(title = "1p loss",   cols = COL_YNH),
                  prog      = list(title = "progression", cols = COL_YNH))
 pie_list <- lapply(names(pie_vars), function(v) {
-  d <- samples[!is.na(samples[[v]]), ] %>% count(community, value = as.character(.data[[v]]))
+  d <- comm_samples[!is.na(comm_samples[[v]]), ] %>% count(community, value = as.character(.data[[v]]))
   ggplot(d, aes(x = "", y = n, fill = value)) +
     geom_col(position = "fill") +
     coord_polar("y", start = 0) +
@@ -361,7 +379,7 @@ Continuous sample metadata per community (Kruskal-Wallis p-value in each title):
 cont_vars <- c(pct_tumor = "% tumor cells", het_tumor = "tumor heterogeneity",
                het_immune = "immune heterogeneity", age_diag = "age at diagnosis [months]")
 box_list <- lapply(names(cont_vars), function(v) {
-  d <- samples[!is.na(samples[[v]]), ]
+  d <- comm_samples[!is.na(comm_samples[[v]]), ]
   p_kw <- if (length(unique(d$community)) > 1) signif(kruskal.test(d[[v]] ~ d$community)$p.value, 2) else NA
   ggplot(d, aes(community, .data[[v]], fill = community)) +
     geom_boxplot(outlier.shape = NA, alpha = 0.7) +
@@ -379,8 +397,8 @@ save_plot(p_box, "boxplots_metadata.pdf", width = 12, height = 4)
 
 As in MapMetSC's Fig 3a, the panels share one sample order, with a blank spacer column between sample groups: dendrogram, the composition used for the clustering, BM sample type, community and genetic / clinical tracks, tumor cell types (within the tumor cells), immune cell types (within the immune cells) and metaclusters. Legends are laid out in two columns.
 
-* `combined_stacked.pdf`: samples in dendrogram order, grouped by community;
-* `combined_stacked_by_timepoint.pdf`: samples grouped by BM sample type (`r paste(tp_levels, collapse = " / ")`) and, within each group, ordered by their own clustering (same CLR distance and Ward.D2 linkage, one dendrogram per group).
+* `across_timepoints/combined_stacked.pdf`: the patient samples in dendrogram order (clustered across timepoints), grouped by community;
+* `within_timepoint/combined_stacked_by_timepoint.pdf`: all samples, control BM included, grouped by BM sample type (`r paste(tp_levels, collapse = " / ")`) and, within each group, ordered by their own clustering (CLR on all samples, Euclidean distance and Ward.D2 linkage, one dendrogram per group). The community track is empty for the control BM.
 
 ```{r stacked-helpers}
 X_EXPAND <- expansion(add = 0.5)
@@ -493,19 +511,20 @@ fig_width  <- function(M) max(14, 8 + 0.05 * M)   # wider for the two-column leg
 ```{r combined-figure, fig.width=18, fig.height=15}
 segs <- segment(dendro_data(hc, type = "rectangle"))
 p_combined <- stacked_figure(clustered_samples, as.character(samples[clustered_samples, "community"]),
-                             segs, "Community", clust_title)
+                             segs, "Community (clustered across timepoints)", clust_title)
 p_combined
 save_plot(p_combined, "combined_stacked.pdf", width = fig_width(length(clustered_samples)), height = 15)
 ```
 
 ```{r combined-figure-by-timepoint, fig.width=18, fig.height=15}
-# Within each BM sample type: own Ward.D2 clustering on the same CLR values
+# Within each BM sample type (control BM included): own Ward.D2 clustering on
+# the CLR of all samples
 ord_tp <- character(0); segs_tp <- NULL; offset <- 0
 for (tp in tp_levels) {
   ids <- samples$fm_id[samples$timepoint == tp]
-  ids <- ids[ids %in% rownames(clr_df)]
+  ids <- ids[ids %in% rownames(clr_all)]
   if (length(ids) >= 2) {
-    hc_tp <- hclust(dist(clr_df[ids, , drop = FALSE], method = distance), method = linkage)
+    hc_tp <- hclust(dist(clr_all[ids, , drop = FALSE], method = distance), method = linkage)
     s_tp  <- segment(dendro_data(hc_tp, type = "rectangle"))
     s_tp$x <- s_tp$x + offset; s_tp$xend <- s_tp$xend + offset
     segs_tp <- rbind(segs_tp, s_tp)
@@ -514,21 +533,24 @@ for (tp in tp_levels) {
   ord_tp <- c(ord_tp, ids); offset <- offset + length(ids)
 }
 p_combined_tp <- stacked_figure(ord_tp, as.character(samples[ord_tp, "timepoint"]),
-                                segs_tp, "BM sample", clust_title)
+                                segs_tp, "BM sample (clustered within each timepoint)", clust_title)
 p_combined_tp
-save_plot(p_combined_tp, "combined_stacked_by_timepoint.pdf", width = fig_width(length(ord_tp)), height = 15)
+save_plot(p_combined_tp, "combined_stacked_by_timepoint.pdf", width = fig_width(length(ord_tp)), height = 15,
+          subdir = WITHIN)
 ```
 
 ## Sample metadata
 
-One line per sample (`fm_id`) of this report, with its number of ROIs (images) and their ids, cells, BM sample type, genetic / clinical metadata, tumor fraction and heterogeneity, and community. Samples left out of the clustering (too few cells) are listed too, with `clustered = no` and no community. Written to `tables/05.1_BM_cellularcomm/`r variant`/sample_metadata_`r variant`.csv`.
+One line per sample (`fm_id`), control BM included, with its number of ROIs (images) and their ids, cells, BM sample type, genetic / clinical metadata, tumor fraction and heterogeneity, and community. `clustered_across_timepoints` / `clustered_within_timepoint` say whether the sample is in each clustering (the control BM is only clustered within its timepoint; samples with too few cells are in neither and have no community). Written to `tables/05.1_BM_cellularcomm/`r variant`/sample_metadata_`r variant`.csv`.
 
 ```{r sample-metadata-table}
 meta_cols <- c("fm_id", "mycn", "loss1p", "prog", "age_diag", "n_cells", "pct_tumor", "het_tumor", "het_immune", "community")
 sample_meta <- merge(roi_tab, samples[, meta_cols], by = "fm_id", all.x = TRUE, sort = FALSE)
-sample_meta$clustered <- ifelse(sample_meta$fm_id %in% clustered_samples, "yes", "no")
+sample_meta$clustered_across_timepoints <- ifelse(sample_meta$fm_id %in% clustered_samples, "yes", "no")
+sample_meta$clustered_within_timepoint  <- ifelse(sample_meta$fm_id %in% ord_tp, "yes", "no")
 sample_meta <- sample_meta[order(match(sample_meta$timepoint, TIMEPOINT_LEVELS), sample_meta$patient_id, sample_meta$fm_id), ]
-sample_meta <- sample_meta[, c("fm_id", "patient_id", "timepoint", "n_rois", "rois", "n_cells_all", "clustered",
+sample_meta <- sample_meta[, c("fm_id", "patient_id", "timepoint", "n_rois", "rois", "n_cells_all",
+                               "clustered_across_timepoints", "clustered_within_timepoint",
                                "community", "mycn", "loss1p", "prog", "age_diag", "pct_tumor", "het_tumor", "het_immune")]
 write.csv(sample_meta, file.path(table_dir, paste0("sample_metadata_", variant, ".csv")), row.names = FALSE)
 

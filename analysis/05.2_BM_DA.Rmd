@@ -16,16 +16,16 @@ params:
   min_cells_compartment: 10
   # FDR cutoff used to mark significant results
   fdr: 0.1
-  # 05.1 variant whose communities are compared (communities_BM_<variant>.csv);
-  # "" = no community comparison
-  community_variant: "all_without_controls"
+  # 05.1 variant whose communities (clustered across timepoints) are compared
+  # (communities_BM_<variant>.csv); "" = no community comparison
+  community_variant: "all"
 ---
 
 ```{r setup, include=FALSE}
+# Boxplots of each design in their own subfolder: unpaired/ (all samples, patient
+# blocked when applicable) and paired_only/ (patients sampled in both groups)
 plot_dir <- file.path(params$output, "plots/05.2_BM_DA")
-if (!dir.exists(plot_dir)) {
-  dir.create(plot_dir, recursive = TRUE)
-}
+for (sd in c("unpaired", "paired_only")) dir.create(file.path(plot_dir, sd), recursive = TRUE, showWarnings = FALSE)
 
 # CSV tables: <output>/tables/<same subfolder as the plots>
 table_dir <- sub("/plots/", "/tables/", paste0(plot_dir, "/"), fixed = TRUE)
@@ -35,8 +35,9 @@ dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
 date_prefix <- format(Sys.Date(), "%Y%m%d")
 
 # Save a plot (ggplot / patchwork) as PDF or PNG, by file extension
-save_plot <- function(plot_obj, filename, width = 8, height = 6, dpi = 300) {
-  full_path <- file.path(plot_dir, paste0(date_prefix, "_", filename))
+save_plot <- function(plot_obj, filename, width = 8, height = 6, dpi = 300, subdir = NULL) {
+  out_dir   <- if (is.null(subdir)) plot_dir else file.path(plot_dir, subdir)
+  full_path <- file.path(out_dir, paste0(date_prefix, "_", filename))
   ggsave(full_path, plot = plot_obj, width = width, height = height, dpi = dpi,
          bg = "white", limitsize = FALSE)
   message("Saved: ", full_path)
@@ -58,13 +59,20 @@ knitr::opts_chunk$set(
 
 Adapted from MapMetSC's `05.2_PT_DE_DA.Rmd`, which compares MNA and nMNA diagnostic primary tumors and two cellular communities. Here we test for differential cell-type abundance between groups of **bone-marrow samples**. Comparisons are named `<A>_vs_<B>`: **logFC = log2(abundance in A / abundance in B)**, i.e. positive = more abundant in A, the first-named group.
 
+Two designs are used:
+
+* **unpaired**: all samples of the two groups. When a patient has samples in both groups (or several in one), the patient is passed as blocking factor;
+* **paired only**: only the patients sampled in both groups, with the patient as blocking factor.
+
 | comparison | design |
 |---|---|
 | `DE_vs_ctrl`, `T1_vs_ctrl`, `T2_vs_ctrl`: patient BM vs normal control BM | unpaired |
-| `T1_vs_DE`, `T2_vs_DE`, `T2_vs_T1`: course of the disease | paired: only patients sampled at both timepoints, patient as blocking factor |
-| `REL_vs_DE`: relapse | unpaired (the few patients with both samples are blocked) |
+| `T1_vs_DE`, `T2_vs_DE`, `T2_vs_T1`: course of the disease | both: unpaired, and paired only (`<comparison>_paired`) |
+| `REL_vs_DE`: relapse | both: unpaired, and paired only (`REL_vs_DE_paired`; skipped when fewer than 2 patients have both samples) |
 | `MNA_vs_nMNA_DE`, `MNA_vs_nMNA_T2`: genetic subtype at DE / at T2 | unpaired; MYCN-heterogeneous and unknown samples are left out |
-| `comm<j>_vs_comm<i>`: cellular communities of 05.1 (`r if (nzchar(params$community_variant)) params$community_variant else "none"`) | unpaired; patients with samples in both communities are blocked |
+| `comm<j>_vs_comm<i>`: cellular communities of 05.1 (`r if (nzchar(params$community_variant)) params$community_variant else "none"`, clustered across timepoints) | unpaired |
+
+The boxplots of each design are saved to `plots/05.2_BM_DA/unpaired/` and `plots/05.2_BM_DA/paired_only/`; the overview plots (both designs side by side) and the results table (column `design`) cover both.
 
 Each comparison is run at four levels, as in MapMetSC: metaclusters, all cell types, tumor cell types (within the tumor cells) and immune cell types (within the immune cells, i.e. all metaclusters except `tumor`, `mesenchymal` and `other`). Comparing immune cell types within the immune compartment keeps the tumor infiltration of the patient BM from lowering every immune proportion. The tumor level is skipped for the comparisons with the control BM, which has no tumor cells.
 
@@ -135,7 +143,7 @@ rownames(samples) <- samples$fm_id
 # Cellular communities from 05.1
 samples$community <- NA_character_
 comm_file <- file.path(params$output, "tables/05.1_BM_cellularcomm", params$community_variant,
-                       paste0("communities_BM_", params$community_variant, ".csv"))
+                       "across_timepoints", paste0("communities_BM_", params$community_variant, ".csv"))
 if (nzchar(params$community_variant)) {
   if (file.exists(comm_file)) {
     comm <- read.csv(comm_file, colClasses = c(fm_id = "character"))
@@ -155,19 +163,24 @@ immune_meta <- setdiff(levels(droplevels(cells$metacluster)), c("tumor", "mesenc
 
 ```{r define-comparisons}
 # Named <A>_vs_<B>: A = g2, B = g1 (reference), logFC = log2(A / B).
-# `paired = TRUE` keeps only the patients sampled in both groups. `within`
-# restricts the samples to one BM sample type (MYCN comparisons).
+# `paired = TRUE` keeps only the patients sampled in both groups (design
+# "paired_only", name suffix "_paired"); otherwise all samples are used
+# (design "unpaired"; the patient is still blocked when it has several samples).
+# `within` restricts the samples to one BM sample type (MYCN comparisons).
 comparisons <- list(
   DE_vs_ctrl     = list(var = "timepoint", g1 = "control", g2 = "DE",  paired = FALSE),
   T1_vs_ctrl     = list(var = "timepoint", g1 = "control", g2 = "T1",  paired = FALSE),
   T2_vs_ctrl     = list(var = "timepoint", g1 = "control", g2 = "T2",  paired = FALSE),
-  T1_vs_DE       = list(var = "timepoint", g1 = "DE",      g2 = "T1",  paired = TRUE),
-  T2_vs_DE       = list(var = "timepoint", g1 = "DE",      g2 = "T2",  paired = TRUE),
-  T2_vs_T1       = list(var = "timepoint", g1 = "T1",      g2 = "T2",  paired = TRUE),
+  T1_vs_DE       = list(var = "timepoint", g1 = "DE",      g2 = "T1",  paired = FALSE),
+  T2_vs_DE       = list(var = "timepoint", g1 = "DE",      g2 = "T2",  paired = FALSE),
+  T2_vs_T1       = list(var = "timepoint", g1 = "T1",      g2 = "T2",  paired = FALSE),
   REL_vs_DE      = list(var = "timepoint", g1 = "DE",      g2 = "REL", paired = FALSE),
   MNA_vs_nMNA_DE = list(var = "mna", g1 = "nMNA", g2 = "MNA", paired = FALSE, within = "DE"),
   MNA_vs_nMNA_T2 = list(var = "mna", g1 = "nMNA", g2 = "MNA", paired = FALSE, within = "T2")
 )
+# The comparisons between two patient timepoints also run paired only
+for (nm in c("T1_vs_DE", "T2_vs_DE", "T2_vs_T1", "REL_vs_DE"))
+  comparisons[[paste0(nm, "_paired")]] <- modifyList(comparisons[[nm]], list(paired = TRUE))
 # Every pair of communities (community 1 = the largest)
 comm_levels <- sort(unique(na.omit(samples$community)))
 if (length(comm_levels) >= 2) {
@@ -184,6 +197,12 @@ levels_cfg <- list(
   celltype_immune = list(var = "celltype",    compartment = immune_meta,  min_samples_frac = NULL)
 )
 
+# Design of a comparison, and its name without the "_paired" suffix
+design_of <- function(cmp) if (isTRUE(cmp$paired)) "paired_only" else "unpaired"
+base_name <- function(nm) sub("_paired$", "", nm)
+DESIGN_LABELS <- c(unpaired    = "unpaired: all samples\n(patient blocked when it has several)",
+                   paired_only = "paired only: patients sampled\nin both groups (patient blocked)")
+
 # Samples of each comparison
 comparison_samples <- function(cmp) {
   s <- samples
@@ -199,7 +218,7 @@ comparison_samples <- function(cmp) {
 
 overview <- do.call(rbind, lapply(names(comparisons), function(nm) {
   cmp <- comparisons[[nm]]; s <- comparison_samples(cmp)
-  data.frame(comparison = nm, design = if (isTRUE(cmp$paired)) "paired" else "unpaired",
+  data.frame(comparison = nm, design = design_of(cmp),
              A = cmp$g2, n_A = sum(s$condition == cmp$g2),
              B = cmp$g1, n_B = sum(s$condition == cmp$g1),
              patients = length(unique(s$patient_id)))
@@ -275,7 +294,7 @@ run_da <- function(cmp_name, lvl_name) {
   res$cluster_id <- as.character(res$cluster_id)
   res <- cbind(comparison = cmp_name, level = lvl_name, A = cmp$g2, B = cmp$g1,
                n_A = n_g[[cmp$g2]], n_B = n_g[[cmp$g1]],
-               design = if (isTRUE(cmp$paired)) "paired" else "unpaired", patient_block = blocked,
+               design = design_of(cmp), patient_block = blocked,
                res[, intersect(c("cluster_id", "logFC", "AveExpr", "t", "p_val", "p_adj"), colnames(res))])
 
   # ---- per-sample abundances (% of the cells in the compartment) ----
@@ -330,7 +349,7 @@ run_da <- function(cmp_name, lvl_name) {
     scale_x_continuous(breaks = box_df$x, labels = box_df$cond, limits = x_lims, expand = c(0, 0)) +
     scale_y_continuous(expand = expansion(mult = c(0.03, 0.18))) +
     labs(x = NULL, y = "% abundance",
-         title = paste0(lvl_name, ": ", cmp_name,
+         title = paste0(lvl_name, ": ", base_name(cmp_name), if (isTRUE(cmp$paired)) " (PAIRED ONLY)" else " (unpaired)",
                         "  [", cmp$g2, " n = ", n_g[[cmp$g2]], ", ", cmp$g1, " n = ", n_g[[cmp$g1]],
                         if (isTRUE(cmp$paired)) paste0("; paired, ", length(unique(s$patient_id)), " patients") else "",
                         "; testDA_voom", if (blocked) " + patient block" else "", ", BH]")) +
@@ -349,7 +368,7 @@ run_da <- function(cmp_name, lvl_name) {
   print(p)
   save_plot(p, paste0("boxplot_", cmp_name, "_", lvl_name, ".pdf"),
             width = max(5, length(cl_present) * 0.55 + 1.5),
-            height = if (any(nchar(cl_present) > 6)) 5 else 4)
+            height = if (any(nchar(cl_present) > 6)) 5 else 4, subdir = design_of(cmp))
   res
 }
 ```
@@ -359,7 +378,7 @@ run_da <- function(cmp_name, lvl_name) {
 ```{r run-all, fig.width=14, fig.height=5, results="asis"}
 all_res <- list()
 for (cmp_name in names(comparisons)) {
-  cat("\n\n### ", cmp_name, "\n\n", sep = "")
+  cat("\n\n### ", cmp_name, " (", design_of(comparisons[[cmp_name]]), ")\n\n", sep = "")
   for (lvl_name in names(levels_cfg)) {
     involves_ctrl <- "control" %in% c(comparisons[[cmp_name]]$g1, comparisons[[cmp_name]]$g2)
     if (lvl_name == "celltype_tumor" && involves_ctrl) next   # no tumor cells in the controls
@@ -376,13 +395,13 @@ All results are saved to `tables/05.2_BM_DA/DA_BM_results.csv` in the output fol
 
 ```{r significant}
 sig <- da_results[!is.na(da_results$p_adj) & da_results$p_adj < params$fdr,
-                  c("comparison", "level", "cluster_id", "n_A", "n_B", "logFC", "p_adj")]
+                  c("comparison", "design", "level", "cluster_id", "n_A", "n_B", "logFC", "p_adj")]
 knitr::kable(sig[order(sig$comparison, sig$level, sig$p_adj), ], digits = 3, row.names = FALSE)
 ```
 
 ## Overview
 
-One panel per cluster level: every comparison `<A>_vs_<B>` (columns) for every cluster (rows), colored by logFC = log2(A / B) (red: more abundant in A, the first-named group; blue: more abundant in B) and sized by -log10 adjusted p-value (capped at 10); black outline = adjusted p < `r params$fdr`.
+One figure per cluster level: every comparison `<A>_vs_<B>` (columns) for every cluster (rows), colored by logFC = log2(A / B) (red: more abundant in A, the first-named group; blue: more abundant in B) and sized by -log10 adjusted p-value (capped at 10); black outline = adjusted p < `r params$fdr`. The two designs are side by side: **unpaired** comparisons (all samples, circles) in the left panel and **paired-only** comparisons (only the patients sampled in both groups, squares, grey panel background) in the right panel, so `T1_vs_DE` appears once in each.
 
 ```{r overview, fig.width=10, fig.height=10}
 for (lvl_name in unique(da_results$level)) {
@@ -390,19 +409,39 @@ for (lvl_name in unique(da_results$level)) {
   if (!nrow(d)) next
   cl_order <- if (lvl_name == "metacluster") names(col_metacluster) else ct_levels
   d$cluster_id <- factor(d$cluster_id, levels = rev(intersect(cl_order, unique(d$cluster_id))))
-  d$comparison <- factor(d$comparison, levels = names(comparisons))
+  # x: the comparison name without "_paired"; the panel (and the point shape) gives the design
+  d$design     <- factor(d$design, levels = names(DESIGN_LABELS))
+  d$comparison <- factor(base_name(d$comparison), levels = unique(base_name(names(comparisons))))
+  d$sig        <- factor(ifelse(d$p_adj < params$fdr, "yes", "no"), levels = c("yes", "no"))
   lim <- max(abs(d$logFC), na.rm = TRUE)
-  p <- ggplot(d, aes(comparison, cluster_id)) +
-    geom_point(aes(fill = logFC, size = pmin(-log10(p_adj), 10), colour = p_adj < params$fdr), shape = 21, stroke = 0.6) +
+  p <- ggplot(d, aes(comparison, cluster_id))
+  if (any(d$design == "paired_only"))   # grey background of the paired-only panel
+    p <- p + geom_rect(data = data.frame(design = factor("paired_only", levels = names(DESIGN_LABELS))),
+                       aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf), inherit.aes = FALSE,
+                       fill = "grey93", colour = NA)
+  p <- p +
+    geom_point(aes(fill = logFC, size = pmin(-log10(p_adj), 10), colour = sig, shape = design), stroke = 0.6) +
+    facet_grid(. ~ design, scales = "free_x", space = "free_x", labeller = labeller(design = DESIGN_LABELS)) +
     scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", limits = c(-lim, lim),
                          name = "logFC\nlog2(A / B)\nA_vs_B") +
-    scale_colour_manual(values = c(`TRUE` = "black", `FALSE` = "grey80"), name = paste0("p_adj < ", params$fdr)) +
+    scale_colour_manual(values = c(yes = "black", no = "grey80"), drop = FALSE,
+                        name = paste0("p_adj < ", params$fdr)) +
+    scale_shape_manual(values = c(unpaired = 21, paired_only = 22), drop = FALSE,
+                       labels = c(unpaired = "unpaired (all samples)", paired_only = "paired only"), name = "design") +
     scale_size_continuous(range = c(1, 6), limits = c(0, 10), name = "-log10(p_adj)\n(capped at 10)") +
+    guides(fill   = guide_colourbar(order = 1),
+           colour = guide_legend(order = 2, override.aes = list(shape = 21, size = 3, fill = "white")),
+           shape  = guide_legend(order = 3, override.aes = list(size = 3, fill = "white")),
+           size   = guide_legend(order = 4, override.aes = list(shape = 21, fill = "white"))) +
     labs(x = NULL, y = NULL, title = lvl_name) +
-    theme_bw() + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+    theme_bw() +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1), strip.text = element_text(size = 8),
+          legend.box = "vertical", legend.key.height = unit(4, "mm"))
   print(p)
+  # tall enough for the stacked legends (about 6 in), whatever the number of clusters
   save_plot(p, paste0("overview_", lvl_name, ".pdf"),
-            width = 3 + 0.6 * nlevels(d$comparison), height = 2 + 0.25 * nlevels(d$cluster_id))
+            width = 5 + 0.45 * nrow(unique(d[, c("comparison", "design")])),
+            height = max(7, 2.5 + 0.25 * nlevels(d$cluster_id)))
 }
 ```
 

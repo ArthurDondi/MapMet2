@@ -50,16 +50,19 @@ lost_cell_clusters  <- NULL       # 02_QC_1: lost-cell clusters of that run's he
 k_values            <- c(15, 30, 45, 60)  # 04_phenotyping: phenograph k values, one template tab each
 umap_max_cells      <- 50000      # 04 / 06.x: cells drawn per UMAP plot (random subset; the embedding uses all cells)
 # (the GMM subclustering is set in analysis/04_phenotyping.Rmd, chunk gmm-subclustering)
-# 05.1: communities cut from each sample dendrogram, per variant
-# (<clustered on>_<with|without>_controls); a number, or "auto" = the largest k
-# whose communities are all bootstrap-stable (see 05.1, "Number of communities")
-# Patient samples only (the normal control BM is not clustered).
-n_communities <- c(all_without_controls                = "auto",   # all cell types
-                   immune_without_controls             = "auto",   # immune cell types (immune cells)
-                   tcell_without_controls              = "auto",   # T-cell types (T cells)
-                   metacluster_without_controls        = "auto",   # metaclusters (all cells)
-                   immune_metacluster_without_controls = "auto")   # metaclusters of the immune cells
-community_variant   <- "all_without_controls"  # 05.2: 05.1 variant whose communities are compared ("" = none)
+# 05.1: one report per variant (= the composition the samples are clustered on).
+# Each variant clusters the samples twice: across_timepoints = the patient
+# samples of all timepoints together (cellular communities; no control BM), and
+# within_timepoint = each BM sample type on its own (control BM included).
+# n_communities: communities cut from the across-timepoints dendrogram; a
+# number, or "auto" = the largest k whose communities are all bootstrap-stable
+# (see 05.1, "Number of communities").
+n_communities <- c(all                = "auto",   # all cell types
+                   immune             = "auto",   # immune cell types (immune cells)
+                   tcell              = "auto",   # T-cell types (T cells)
+                   metacluster        = "auto",   # metaclusters (all cells)
+                   immune_metacluster = "auto")   # metaclusters of the immune cells
+community_variant   <- "all"      # 05.2: 05.1 variant whose communities are compared ("" = none)
 min_cells_sample    <- 100        # 05.1 / 05.2: samples with fewer cells are left out (communities, DA)
 annotation_file     <- Sys.getenv("MAPMET2_ANNOTATION", "")               # "" = the workbook in <output>/annotation/ (see 04)
 annotation_fallback <- Sys.getenv("MAPMET2_ANNOTATION_FALLBACK", "none")  # "none" (two-pass) or "transfer"
@@ -142,8 +145,8 @@ if (!annotated) {
           file.path(output, "annotation"), ") and run run_analysis.R again.")
 } else {
   # --- BM sample analysis: cellular communities (05.1) and DA (05.2) --------
-  # 05.1 is rendered once per variant (patient samples, clustered on all /
-  # immune / T-cell types or on all / immune metaclusters). Each variant is knit
+  # 05.1 is rendered once per variant (samples clustered on all / immune /
+  # T-cell types or on all / immune metaclusters). Each variant is knit
   # from its own temporary copy of the Rmd, so the HTML reports
   # (05.1_BM_cellularcomm_<variant>.html) keep separate figure folders
   # (workflowr names them after the Rmd).
@@ -152,8 +155,7 @@ if (!annotated) {
       rmd_variant <- sprintf("analysis/05.1_BM_cellularcomm_%s.Rmd", variant)
       file.copy("analysis/05.1_BM_cellularcomm.Rmd", rmd_variant, overwrite = TRUE)
       tryCatch(render_step(rmd_variant, c(comm_params, list(
-                 cluster_on       = sub("_(with|without)_controls$", "", variant),
-                 include_controls = grepl("_with_controls$", variant),
+                 cluster_on       = variant,
                  n_communities    = n_communities[[variant]]))),
                finally = unlink(rmd_variant))
     }
@@ -194,7 +196,11 @@ if (!annotated) {
     inv_n_cells   = 10,
     inv_markers   = c("DNA1_Ir193_mean", "GD2_Gd155_mean", "MPO", "CD56", "GATA3", "CD15_Bi209_mean"),
     inv_marker_colours = c(DNA1 = "blue", GD2 = "green", MPO = "magenta",
-                           CD56 = "red", GATA3 = "cyan", CD15 = "yellow")
+                           CD56 = "red", GATA3 = "cyan", CD15 = "yellow"),
+    # Cell-type investigation: ct_inv_n_cells random cells of ct_inv_celltype,
+    # one image per cell with every channel in grayscale ("" skips it).
+    ct_inv_celltype = "PDL1+ neuroblast-like Tu",
+    ct_inv_n_cells  = 10
   )
   render_step("analysis/07_generate_images.Rmd", image_params)
 
