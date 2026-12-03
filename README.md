@@ -196,6 +196,14 @@ pooled and by BM sample type. Render it once step 4 has run:
 Rscript -e 'rmarkdown::render("analysis/expression_correlations_collaborators.Rmd", output_dir = "docs")'
 ```
 
+or on SLURM (shortq; same path defaults and overrides as `run_mapmet2_slurm.sh`;
+notebook parameters via `MAPMET2_EC_PARAMS`, see the script header):
+
+```bash
+mkdir -p logs
+sbatch run_expression_correlations_slurm.sh
+```
+
 It reads `MAPMET2_INPUT` / `MAPMET2_OUTPUT` like the pipeline steps and writes
 figures to `<output>/plots/expression_correlations/` and tables (with
 `summary_all_tests.csv`) to `<output>/tables/expression_correlations/`.
