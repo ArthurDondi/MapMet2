@@ -200,7 +200,10 @@ if (!annotated) {
     # Cell-type investigation: ct_inv_n_cells random cells of ct_inv_celltype,
     # one image per cell with every channel in grayscale ("" skips it).
     ct_inv_celltype = "PDL1+ neuroblast-like Tu",
-    ct_inv_n_cells  = 10
+    ct_inv_n_cells  = 10,
+    # ... and the whole ROI with the most cells of that type, every channel in
+    # grayscale with those cells outlined in red (FALSE skips it)
+    ct_inv_roi      = TRUE
   )
   render_step("analysis/07_generate_images.Rmd", image_params)
 
