@@ -183,6 +183,23 @@ tested route.
 To skip the manual annotation, run with `MAPMET2_ANNOTATION_FALLBACK=transfer`
 (requires `MAPMET2_REFERENCE`): the transferred MapMetSC cell types are then used.
 
+### Exploratory notebook: marker co-expression and tumor infiltration
+
+`analysis/expression_correlations_collaborators.Rmd` is a stand-alone report
+(not run by `run_analysis.R`) on `spe_04_phenotyping.rds`: GD2 (IMC and IF) vs
+Ki67 at the cell level (all cells and tumor cells), GD2 vs CD34 across ROIs,
+the HSPC share (among non-tumor cells) and CD34 / GD2 expression vs IMC and
+clinical (`pct_tumor`) infiltration, and CD34 vs Ki67 / CXCR4 across ROIs,
+pooled and by BM sample type. Render it once step 4 has run:
+
+```bash
+Rscript -e 'rmarkdown::render("analysis/expression_correlations_collaborators.Rmd", output_dir = "docs")'
+```
+
+It reads `MAPMET2_INPUT` / `MAPMET2_OUTPUT` like the pipeline steps and writes
+figures to `<output>/plots/expression_correlations/` and tables (with
+`summary_all_tests.csv`) to `<output>/tables/expression_correlations/`.
+
 ## Acknowledgements
 
 The analysis code is adapted from [MapMetSC](https://github.com/TaschnerMandlGroup/MapMetSC)

@@ -1,0 +1,626 @@
+---
+title: "Marker co-expression and tumor infiltration (GD2, Ki67, CD34, CXCR4)"
+author: "ArthurDondi"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: yes
+    toc_float: yes
+    theme: paper
+    code_folding: hide
+editor_options:
+  chunk_output_type: inline
+params:
+  input: !r Sys.getenv("MAPMET2_INPUT", "/mnt/data/input_all")
+  output: !r Sys.getenv("MAPMET2_OUTPUT", "/mnt/data/output_mapmet2")
+  # Marker channels (panel names from MapMetIP's lookup.py, LOOKUP_TABLE_BM);
+  # the "_mean" suffix is added when resolving them against rownames(spe).
+  channels: !r c(GD2_IMC = "GD2_Gd155", GD2_IF = "IF2_GD2", CD34 = "CD34_Gd156",
+                 Ki67 = "Ki-67_Tm169", CXCR4 = "CXCR4_Tb159", DNA = "DNA1_Ir193")
+  # Assay per marker: membrane markers from the 1px-dilated masks (01_read_data:
+  # "dilated by 1px ... to capture membrane signals"), nuclear ones from the
+  # non-dilated masks. Set both to "counts" to match the 04 phenotyping input.
+  membrane_assay: "counts_1px"
+  nuclear_assay: "counts"
+  # Positivity thresholds on the MapMetIP [0, 1] scale, e.g. c(GD2_IMC = 0.1).
+  # Markers not listed get a 2-component Gaussian mixture threshold (see
+  # "Positivity thresholds"); check the histograms and set them here if needed.
+  thresholds: !r c()
+  # Clinical BM infiltration: column name, looked up in colData(spe) first and
+  # then in the sheets of Supplementary Table 1 (as read in 01_read_data).
+  clinical_col: "pct_tumor"
+  # Cell type and metacluster labels
+  hspc_label: "HSPCs"
+  tumor_metacluster: "tumor"
+  # Cells drawn per ROI for the cell-level mixed models (speed); correlations
+  # per sample use all cells.
+  max_cells_per_roi: 300
+  # Minimum cells for a per-sample correlation / a ROI to be kept
+  min_cells: 30
+  seed: 221228
+---
+
+```{r setup, include = FALSE}
+plot_dir  <- file.path(params$output, "plots/expression_correlations")
+table_dir <- file.path(params$output, "tables/expression_correlations")
+dir.create(plot_dir,  recursive = TRUE, showWarnings = FALSE)
+dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+date_prefix <- format(Sys.Date(), "%Y%m%d")
+
+save_plot <- function(p, filename, width = 8, height = 6) {
+  ggplot2::ggsave(file.path(plot_dir, paste0(date_prefix, "_", filename)), plot = p,
+                  width = width, height = height, dpi = 300, bg = "white", limitsize = FALSE)
+}
+
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      dev = "png", dpi = 150, fig.width = 9, fig.height = 5)
+```
+
+# Aim
+
+Quick, exploratory notebook for the collaborators (not a pipeline step). Three questions on the BM IMC data of `spe_04_phenotyping.rds`:
+
+1. Is **GD2** expression correlated with **Ki67** expression across cells, in all cells and in tumor cells, with the IMC GD2 and the IF GD2? And are **GD2 and CD34** levels correlated across ROIs?
+2. Is the **CD34+ HSPC share** (among non-tumor cells), and are **CD34 and GD2 expression**, correlated with **tumor infiltration** (IMC tumor fraction and clinical infiltration)?
+3. Are **CD34** levels correlated with **Ki67** and **CXCR4** levels across ROIs?
+
+Everything is pooled first (all BM sample types, control BM included), then a quick comparison between BM sample types (timepoints) checks for trends. All p-values are exploratory; the summary table at the end has Benjamini–Hochberg adjusted values over all tests of this report.
+
+## What the intensity values are
+
+The values come from [MapMetIP](https://github.com/TaschnerMandlGroup/MapMetIP) (README, steps 3–6; `main.py`, `src/MapMetIP/normalize.py`): per sample, each channel is clipped at its 99.5th pixel percentile (`PERCENTILE_LOOKUP_BM`), background-corrected with a per-marker ilastik classifier (background pixels set to 0) and **min–max scaled to [0, 1] over all ROIs of that sample** (`minmax_sample`), then averaged per cell. They are not arcsinh-transformed. Two consequences shape this report:
+
+* **Within a sample**, all ROIs and cells share one linear scale, so within-sample correlations are valid. Every cell-level analysis is therefore done within samples: Spearman correlation per sample, and mixed models on **within-sample percentile ranks** (a monotone transform per sample, so the per-sample scaling cancels out).
+* **Between samples**, a mean intensity of 0.2 in one sample and 0.2 in another are not on the same absolute scale (each sample's maximum is its own brightest pixel). Between-sample comparisons of expression **levels** (ROI or sample means vs infiltration or timepoint) are shown, but read them as relative. For the ROI-level correlations, a **within-sample** version (ROI values centered on their sample mean, samples with ≥ 2 ROIs) is given next to the naive across-ROI one.
+
+**Spillover caveat.** GD2 (Gd155) and CD34 (Gd156) are adjacent masses; MapMetIP compensates spillover ([Chevrier et al. 2018](https://doi.org/10.1016/j.cels.2018.02.010)), but a residual Gd155 → Gd156 signal would create a positive GD2–CD34 correlation on the same cells. The IF GD2 channel is measured on a separate instrument and has no such spillover, so it is the control for that question.
+
+# Setup
+
+```{r libraries}
+library(SingleCellExperiment)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(lme4)
+library(readxl)
+library(mclust)
+```
+
+```{r read-data}
+spe <- readRDS(file.path(params$output, "spe_04_phenotyping.rds"))
+
+for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_code.R", "../analysis/00_MapMet_color_code.R"))
+  if (file.exists(mapmet_cc_path)) { source(mapmet_cc_path); break }
+
+# Resolve a panel name (e.g. "CD34_Gd156") to its row in the SPE ("CD34_Gd156_mean")
+resolve_channel <- function(name) {
+  rn <- rownames(spe)
+  if (paste0(name, "_mean") %in% rn) return(paste0(name, "_mean"))
+  hit <- rn[grepl(name, rn, fixed = TRUE) & !grepl("-80", rn, fixed = TRUE)]
+  if (length(hit) == 1) return(hit)
+  stop("Channel '", name, "' not found (or ambiguous: ", paste(hit, collapse = ", "),
+       "). Available: ", paste(rn[grepl("_mean$", rn)], collapse = ", "))
+}
+chan <- vapply(params$channels, resolve_channel, character(1))
+nuclear <- c("Ki67", "DNA")
+assay_of <- function(m) {
+  a <- if (m %in% nuclear) params$nuclear_assay else params$membrane_assay
+  if (!a %in% assayNames(spe)) a <- "counts"
+  a
+}
+knitr::kable(data.frame(marker = names(chan), channel = chan,
+                        assay = vapply(names(chan), assay_of, character(1))), row.names = FALSE)
+
+cells <- as.data.frame(colData(spe))[, c("fm_id", "sample_id", "patient_id", "timepoint",
+                                         "celltype", "metacluster", "area")]
+for (m in names(chan)) cells[[m]] <- as.numeric(assay(spe, assay_of(m))[chan[[m]], ])
+cells$celltype    <- as.character(cells$celltype)
+cells$metacluster <- as.character(cells$metacluster)
+# control BM may have no patient ID: each control sample is its own "patient"
+cells$patient_id  <- ifelse(is.na(cells$patient_id) | cells$patient_id == "", paste0("ctrl_", cells$fm_id),
+                            as.character(cells$patient_id))
+tp_levels <- intersect(TIMEPOINT_LEVELS, unique(cells$timepoint))
+cells$timepoint <- factor(cells$timepoint, levels = tp_levels)
+cells$is_tumor  <- !is.na(cells$metacluster) & cells$metacluster == params$tumor_metacluster
+cells$is_hspc   <- !is.na(cells$celltype) & cells$celltype == params$hspc_label
+stopifnot("no cell of hspc_label" = any(cells$is_hspc), "no tumor cell" = any(cells$is_tumor))
+```
+
+```{r clinical-infiltration}
+# Clinical BM infiltration per sample (fm_id)
+num <- function(x) suppressWarnings(as.numeric(gsub("[^0-9.eE+-]", "", as.character(x))))
+clin <- NULL; clin_source <- NA_character_
+if (params$clinical_col %in% colnames(colData(spe))) {
+  clin <- as.data.frame(colData(spe)) %>% group_by(fm_id) %>%
+    summarise(clin_infil = num(first(.data[[params$clinical_col]])), .groups = "drop")
+  clin_source <- "colData(spe)"
+} else {
+  cands <- file.path(c(params$input, dirname(params$input)), "Supplementary_Tables", "20260526_Suppl_Table1.xlsx")
+  fp <- cands[file.exists(cands)][1]
+  if (!is.na(fp)) for (sh in excel_sheets(fp)) {
+    tab <- read_excel(fp, sheet = sh)
+    col <- names(tab)[tolower(names(tab)) == tolower(params$clinical_col)]
+    if (!length(col)) next
+    if ("Sample_ID" %in% names(tab)) {
+      if ("Tissue" %in% names(tab)) tab <- tab[tab$Tissue == "BM", ]
+      clin <- data.frame(fm_id = as.character(tab$Sample_ID), clin_infil = num(tab[[col[1]]]))
+    } else if ("Patient_ID" %in% names(tab)) {
+      pid <- distinct(cells, fm_id, patient_id)
+      clin <- data.frame(patient_id = as.character(tab$Patient_ID), clin_infil = num(tab[[col[1]]])) %>%
+        right_join(pid, by = "patient_id") %>% select(fm_id, clin_infil)
+      warning("Clinical infiltration found per PATIENT (sheet ", sh, "), not per sample.")
+    }
+    clin_source <- paste0(basename(fp), ", sheet ", sh); break
+  }
+}
+has_clin <- !is.null(clin) && sum(!is.na(clin$clin_infil)) >= 5
+if (has_clin && max(clin$clin_infil, na.rm = TRUE) <= 1) clin$clin_infil <- 100 * clin$clin_infil  # fraction -> %
+```
+
+Clinical infiltration (`r params$clinical_col`): `r if (has_clin) paste0("found in ", clin_source, ", ", sum(!is.na(clin$clin_infil)), " samples with a value") else "**not found** (searched colData(spe) and Supplementary Table 1); the clinical-infiltration analyses are skipped"`.
+
+```{r helpers}
+set.seed(params$seed)
+results <- list()
+add_result <- function(question, analysis, population, x, y, n, estimate, estimate_type, p) {
+  results[[length(results) + 1]] <<- data.frame(question, analysis, population, x, y, n = as.integer(n),
+                                                estimate = signif(estimate, 3), estimate_type, p = signif(p, 3))
+}
+safe <- function(expr) tryCatch(expr, error = function(e) { message("skipped: ", conditionMessage(e)); NULL })
+col_tp <- COL_TIMEPOINT[tp_levels]
+
+# Percentile rank within each group (ties averaged), in (0, 1)
+rank_within <- function(x, g) ave(x, g, FUN = function(v) (rank(v) - 0.5) / length(v))
+
+# Spearman per sample
+per_sample_rho <- function(d, x, y) {
+  d %>% group_by(fm_id) %>%
+    summarise(n = n(), timepoint = first(timepoint), patient_id = first(patient_id),
+              rho = if (n() >= params$min_cells) suppressWarnings(cor(.data[[x]], .data[[y]], method = "spearman")) else NA_real_,
+              .groups = "drop") %>% filter(!is.na(rho))
+}
+
+# Cell-level mixed model on within-sample ranks:
+#   rank(y) ~ rank(x) + rank(area) + rank(DNA) + (1 + rank(x) | sample)
+# LRT (ML) against the model without the fixed rank(x) term.
+cell_lmm <- function(d, x, y, by_timepoint = FALSE) {
+  d <- d[is.finite(d[[x]]) & is.finite(d[[y]]), ]
+  for (v in unique(c(x, y, "area", "DNA"))) d[[paste0(v, "_r")]] <- rank_within(d[[v]], d$fm_id)
+  keep <- unlist(lapply(split(seq_len(nrow(d)), d$sample_id),
+                        function(i) if (length(i) > params$max_cells_per_roi) sample(i, params$max_cells_per_roi) else i))
+  d <- d[keep, ]
+  d$xr <- d[[paste0(x, "_r")]]; d$yr <- d[[paste0(y, "_r")]]
+  covs <- setdiff(c("area_r", "DNA_r"), paste0(c(x, y), "_r"))
+  f1 <- as.formula(paste("yr ~ xr +", paste(covs, collapse = " + "), "+ (1 + xr | fm_id)"))
+  f0 <- as.formula(paste("yr ~",      paste(covs, collapse = " + "), "+ (1 + xr | fm_id)"))
+  ctl <- lmerControl(optimizer = "bobyqa", check.conv.singular = "ignore")
+  m1 <- lmer(f1, data = d, REML = FALSE, control = ctl)
+  m0 <- lmer(f0, data = d, REML = FALSE, control = ctl)
+  out <- data.frame(n_cells = nrow(d), n_samples = length(unique(d$fm_id)),
+                    slope = fixef(m1)[["xr"]], se = sqrt(vcov(m1)["xr", "xr"]),
+                    p_LRT = anova(m0, m1)[2, "Pr(>Chisq)"])
+  if (by_timepoint && length(unique(d$timepoint)) > 1) {
+    d$timepoint <- droplevels(d$timepoint)
+    t1 <- lmer(update(f1, . ~ . + timepoint + xr:timepoint), data = d, REML = FALSE, control = ctl)
+    t0 <- lmer(update(f1, . ~ . + timepoint),                data = d, REML = FALSE, control = ctl)
+    out$p_timepoint_interaction <- anova(t0, t1)[2, "Pr(>Chisq)"]
+  }
+  out
+}
+
+# Mantel-Haenszel common odds ratio of x+ and y+ over samples (strata)
+mh_or <- function(d, x, y) {
+  xp <- d[[x]] > thr[[x]]; yp <- d[[y]] > thr[[y]]
+  ok <- ave(rep(1, nrow(d)), d$fm_id, FUN = length) >= 2
+  tab <- table(factor(xp[ok], c(TRUE, FALSE)), factor(yp[ok], c(TRUE, FALSE)), droplevels(factor(d$fm_id[ok])))
+  tab <- tab[, , apply(tab, 3, function(s) all(rowSums(s) > 0) && all(colSums(s) > 0)), drop = FALSE]
+  if (dim(tab)[3] < 2) return(NULL)
+  mt <- mantelhaen.test(tab)
+  data.frame(n_samples = dim(tab)[3], OR = unname(mt$estimate),
+             lo = mt$conf.int[1], hi = mt$conf.int[2], p = mt$p.value)
+}
+
+rho_plot <- function(r, title) {
+  ggplot(r, aes(timepoint, rho, colour = timepoint)) +
+    geom_hline(yintercept = 0, linetype = 2, colour = "grey50") +
+    geom_boxplot(outlier.shape = NA, colour = "grey40", width = 0.6) +
+    geom_jitter(width = 0.15, height = 0, size = 1.6) +
+    scale_colour_manual(values = col_tp, guide = "none") +
+    labs(x = NULL, y = "Spearman rho (per sample)", title = title) +
+    theme_classic(base_size = 10)
+}
+
+scatter_tp <- function(d, x, y, xlab, ylab, title) {
+  ct <- suppressWarnings(cor.test(d[[x]], d[[y]], method = "spearman", exact = FALSE))
+  ggplot(d, aes(.data[[x]], .data[[y]])) +
+    geom_point(aes(colour = timepoint), size = 1.6, alpha = 0.8) +
+    geom_smooth(method = "lm", formula = y ~ x, colour = "black", linewidth = 0.6, se = TRUE) +
+    scale_colour_manual(values = col_tp, name = NULL) +
+    labs(x = xlab, y = ylab, title = title,
+         subtitle = sprintf("Spearman rho = %.2f, p = %.2g, n = %d", ct$estimate, ct$p.value, sum(complete.cases(d[, c(x, y)])))) +
+    theme_classic(base_size = 10)
+}
+
+# Kruskal-Wallis of a per-sample / per-ROI metric across timepoints
+kw_tp <- function(d, v) {
+  d <- d[!is.na(d[[v]]), ]
+  if (length(unique(d$timepoint)) < 2) return(NA_real_)
+  kruskal.test(d[[v]], droplevels(d$timepoint))$p.value
+}
+box_tp <- function(d, v, ylab, title) {
+  ggplot(d, aes(timepoint, .data[[v]], colour = timepoint)) +
+    geom_boxplot(outlier.shape = NA, colour = "grey40", width = 0.6) +
+    geom_jitter(width = 0.15, height = 0, size = 1.6) +
+    scale_colour_manual(values = col_tp, guide = "none") +
+    labs(x = NULL, y = ylab, title = title, subtitle = sprintf("Kruskal-Wallis p = %.2g", kw_tp(d, v))) +
+    theme_classic(base_size = 10)
+}
+```
+
+## Cells per BM sample type
+
+```{r overview}
+knitr::kable(cells %>% group_by(timepoint) %>%
+  summarise(samples = n_distinct(fm_id), ROIs = n_distinct(sample_id), cells = n(),
+            tumor_cells = sum(is_tumor), HSPCs = sum(is_hspc), .groups = "drop"))
+```
+
+## Marker distributions and positivity thresholds
+
+Thresholds not set in `params$thresholds` come from a 2-component Gaussian mixture (`mclust`) on the square-root intensities of up to 50,000 non-zero cells: the lowest value assigned to the high component. They are used only for the "+" fractions and odds ratios; every correlation uses the continuous values.
+
+```{r thresholds, fig.height = 6}
+markers <- c("GD2_IMC", "GD2_IF", "CD34", "Ki67", "CXCR4")
+gmm_threshold <- function(v) {
+  v <- v[v > 0 & is.finite(v)]
+  if (length(v) > 50000) v <- sample(v, 50000)
+  fit <- Mclust(sqrt(v), G = 2, verbose = FALSE)
+  hi <- which.max(fit$parameters$mean)
+  min(v[fit$classification == hi])
+}
+thr <- setNames(lapply(markers, function(m)
+  if (m %in% names(params$thresholds)) params$thresholds[[m]] else gmm_threshold(cells[[m]])), markers)
+knitr::kable(data.frame(marker = markers, threshold = signif(unlist(thr), 3),
+                        source = ifelse(markers %in% names(params$thresholds), "params", "GMM"),
+                        pct_positive = round(100 * sapply(markers, function(m) mean(cells[[m]] > thr[[m]])), 1)),
+             row.names = FALSE)
+for (m in markers) cells[[paste0(m, "_pos")]] <- cells[[m]] > thr[[m]]
+
+h <- cells[sample(nrow(cells), min(nrow(cells), 2e5)), markers] %>%
+  pivot_longer(everything(), names_to = "marker") %>% filter(value > 0)
+p_thr <- ggplot(h, aes(sqrt(value))) + geom_histogram(bins = 80, fill = "grey60") +
+  geom_vline(data = data.frame(marker = markers, t = sqrt(unlist(thr))), aes(xintercept = t), colour = "red") +
+  facet_wrap(~ marker, scales = "free_y") +
+  labs(x = "sqrt(intensity), non-zero cells", y = "cells", title = "Marker distributions and thresholds (red)") +
+  theme_classic(base_size = 10)
+p_thr
+save_plot(p_thr, "marker_thresholds.png", 10, 6)
+```
+
+# 1. GD2 vs Ki67 (cell level)
+
+For each GD2 channel (IMC, IF) and each population (all cells, tumor cells):
+
+* **per-sample Spearman rho** of GD2 vs Ki67, tested against 0 over samples (Wilcoxon signed-rank). Samples, not cells, are the units: pooling cells over samples inflates the significance ([Zimmerman et al. 2021](https://doi.org/10.1038/s41467-021-21038-1); [Squair et al. 2021](https://doi.org/10.1038/s41467-021-25960-2));
+* a **mixed model** on within-sample ranks, adjusted for cell area and DNA (a bigger, brighter cell tends to be higher in every channel): `rank(Ki67) ~ rank(GD2) + rank(area) + rank(DNA) + (1 + rank(GD2) | sample)`; the slope is close to a Spearman correlation, its p-value is a likelihood-ratio test, and a second test asks whether the slope differs between BM sample types;
+* the **Mantel–Haenszel odds ratio** of being GD2+ and Ki67+, stratified by sample.
+
+In all cells, a positive association partly reflects composition (GD2+ tumor cells vs GD2− hematopoietic cells, with Ki67+ myeloid precursors among the latter); within tumor cells it is the direct question. The `tumor` metacluster is itself partly defined by GD2, which narrows the GD2 range among tumor cells.
+
+```{r gd2-ki67, fig.height = 7, fig.width = 10}
+pops <- list(all = rep(TRUE, nrow(cells)), tumor = cells$is_tumor)
+q1 <- list(); rho_plots <- list()
+for (g in c("GD2_IMC", "GD2_IF")) for (pn in names(pops)) {
+  d <- cells[pops[[pn]], ]
+  r <- per_sample_rho(d, g, "Ki67")
+  w <- safe(wilcox.test(r$rho, mu = 0, exact = FALSE))
+  if (!is.null(w)) add_result("1 GD2 vs Ki67", "per-sample Spearman (median), Wilcoxon over samples", pn, g, "Ki67",
+                              nrow(r), median(r$rho), "median rho", w$p.value)
+  add_result("1 GD2 vs Ki67", "per-sample Spearman, Kruskal-Wallis across timepoints", pn, g, "Ki67",
+             nrow(r), NA, "", kw_tp(r, "rho"))
+  lm1 <- safe(cell_lmm(d, g, "Ki67", by_timepoint = TRUE))
+  if (!is.null(lm1)) {
+    add_result("1 GD2 vs Ki67", "cell-level LMM on within-sample ranks (LRT)", pn, g, "Ki67",
+               lm1$n_samples, lm1$slope, "rank slope", lm1$p_LRT)
+    if (!is.null(lm1$p_timepoint_interaction))
+      add_result("1 GD2 vs Ki67", "cell-level LMM: slope x timepoint (LRT)", pn, g, "Ki67",
+                 lm1$n_samples, NA, "", lm1$p_timepoint_interaction)
+  }
+  mh <- safe(mh_or(d, g, "Ki67"))
+  if (!is.null(mh)) add_result("1 GD2 vs Ki67", "GD2+ & Ki67+: Mantel-Haenszel OR over samples", pn, g, "Ki67",
+                               mh$n_samples, mh$OR, "odds ratio", mh$p)
+  q1[[paste(g, pn)]] <- data.frame(GD2 = g, population = pn, samples = nrow(r), median_rho = round(median(r$rho), 3),
+                                   lmm_slope = if (is.null(lm1)) NA else round(lm1$slope, 3),
+                                   lmm_p = if (is.null(lm1)) NA else signif(lm1$p_LRT, 2),
+                                   MH_OR = if (is.null(mh)) NA else round(mh$OR, 2),
+                                   MH_p = if (is.null(mh)) NA else signif(mh$p, 2))
+  rho_plots[[paste(g, pn)]] <- rho_plot(r, paste0(g, " vs Ki67, ", pn, " cells"))
+}
+knitr::kable(bind_rows(q1), row.names = FALSE)
+p_q1 <- wrap_plots(rho_plots, ncol = 2)
+p_q1
+save_plot(p_q1, "Q1_GD2_Ki67_per_sample_rho.png", 10, 7)
+```
+
+The binned view: mean within-sample Ki67 rank per decile of the within-sample GD2 rank, one line per BM sample type (tumor cells).
+
+```{r gd2-ki67-binned, fig.height = 4, fig.width = 10}
+d <- cells[cells$is_tumor, ]
+bins <- bind_rows(lapply(c("GD2_IMC", "GD2_IF"), function(g) {
+  data.frame(GD2 = g, timepoint = d$timepoint,
+             gd2_dec = ceiling(10 * rank_within(d[[g]], d$fm_id)),
+             ki67_r  = rank_within(d$Ki67, d$fm_id))
+})) %>% group_by(GD2, timepoint, gd2_dec) %>% summarise(ki67 = mean(ki67_r), .groups = "drop")
+p_bin <- ggplot(bins, aes(gd2_dec, ki67, colour = timepoint)) + geom_line() + geom_point(size = 1) +
+  facet_wrap(~ GD2) + scale_colour_manual(values = col_tp, name = NULL) +
+  scale_x_continuous(breaks = 1:10) +
+  labs(x = "GD2 decile (within sample)", y = "mean Ki67 rank (within sample)",
+       title = "Tumor cells: Ki67 along GD2") + theme_classic(base_size = 10)
+p_bin
+save_plot(p_bin, "Q1_GD2_Ki67_tumor_binned.png", 10, 4)
+```
+
+## GD2+ Ki67+ cells per sample and BM sample type
+
+The share of GD2+ Ki67+ cells among the tumor cells and among all cells, per sample (samples with at least `r params$min_cells` cells in the denominator). Between-sample levels depend on the per-sample scaling (see above).
+
+```{r gd2-ki67-fraction, fig.height = 7, fig.width = 10}
+samp_dp <- cells %>% group_by(fm_id) %>%
+  summarise(timepoint = first(timepoint), n_all = n(), n_tum = sum(is_tumor),
+            imc_all = mean(GD2_IMC_pos & Ki67_pos),            if_all = mean(GD2_IF_pos & Ki67_pos),
+            imc_tum = mean((GD2_IMC_pos & Ki67_pos)[is_tumor]), if_tum = mean((GD2_IF_pos & Ki67_pos)[is_tumor]),
+            .groups = "drop")
+samp_dp[samp_dp$n_tum < params$min_cells, c("imc_tum", "if_tum")] <- NA
+lab <- c(imc_all = "GD2(IMC)+ Ki67+ / all cells", if_all = "GD2(IF)+ Ki67+ / all cells",
+         imc_tum = "GD2(IMC)+ Ki67+ / tumor cells", if_tum = "GD2(IF)+ Ki67+ / tumor cells")
+for (v in names(lab)) add_result("1 GD2 vs Ki67", "GD2+Ki67+ fraction, Kruskal-Wallis across timepoints",
+                                 ifelse(grepl("tum", v), "tumor", "all"), lab[[v]], "timepoint",
+                                 sum(!is.na(samp_dp[[v]])), NA, "", kw_tp(samp_dp, v))
+p_dp <- wrap_plots(lapply(names(lab), function(v) box_tp(samp_dp, v, "fraction", lab[[v]])), ncol = 2)
+p_dp
+save_plot(p_dp, "Q1_GD2pos_Ki67pos_fraction_by_timepoint.png", 10, 7)
+write.csv(samp_dp, file.path(table_dir, "Q1_GD2pos_Ki67pos_per_sample.csv"), row.names = FALSE)
+```
+
+# 1b. GD2 vs CD34 across ROIs
+
+ROI-level means of GD2 and CD34 over all cells, and the share of GD2+ and CD34+ cells. The naive correlation pools all ROIs; the **within-sample** one centers each ROI on its sample's mean (samples with ≥ 2 ROIs) and so is free of the per-sample scaling. The per-sample cell-level rho shows whether GD2 and CD34 are high **on the same cells**; with the IMC GD2 this is where Gd155 → Gd156 spillover would show up, the IF GD2 is the control.
+
+```{r roi-table}
+roi <- cells %>% group_by(sample_id) %>%
+  summarise(fm_id = first(fm_id), patient_id = first(patient_id), timepoint = first(timepoint), n = n(),
+            across(all_of(markers), mean, .names = "mean_{.col}"),
+            across(all_of(paste0(markers, "_pos")), mean, .names = "frac_{.col}"),
+            .groups = "drop") %>%
+  filter(n >= params$min_cells)
+names(roi) <- sub("_pos$", "", names(roi))
+roi_n <- table(roi$fm_id)
+write.csv(roi, file.path(table_dir, "ROI_marker_summary.csv"), row.names = FALSE)
+```
+
+`r nrow(roi)` ROIs from `r length(roi_n)` samples; `r sum(roi_n >= 2)` samples have at least 2 ROIs (the within-sample correlations use only those).
+
+```{r roi-helpers}
+roi_cor <- function(x, y, question) {
+  nv <- suppressWarnings(cor.test(roi[[x]], roi[[y]], method = "spearman", exact = FALSE))
+  add_result(question, "ROI level, naive across ROIs (Spearman)", "all", x, y, nrow(roi), nv$estimate, "rho", nv$p.value)
+  w <- roi[roi$fm_id %in% names(roi_n)[roi_n >= 2], ]
+  wc <- NULL
+  if (length(unique(w$fm_id)) >= 3) {
+    wx <- w[[x]] - ave(w[[x]], w$fm_id); wy <- w[[y]] - ave(w[[y]], w$fm_id)
+    wc <- suppressWarnings(cor.test(wx, wy, method = "spearman", exact = FALSE))
+    add_result(question, "ROI level, within sample (sample-centered, Spearman)", "all", x, y, nrow(w),
+               wc$estimate, "rho", wc$p.value)
+  }
+  tp <- roi %>% group_by(timepoint) %>% filter(n() >= 5) %>%
+    summarise(n_ROIs = n(), rho = suppressWarnings(cor(.data[[x]], .data[[y]], method = "spearman")),
+              p = suppressWarnings(cor.test(.data[[x]], .data[[y]], method = "spearman", exact = FALSE)$p.value),
+              .groups = "drop")
+  for (i in seq_len(nrow(tp))) add_result(question, paste0("ROI level, naive, timepoint ", tp$timepoint[i]),
+                                          "all", x, y, tp$n_ROIs[i], tp$rho[i], "rho", tp$p[i])
+  list(naive = nv, within = wc, by_tp = tp)
+}
+```
+
+```{r gd2-cd34, fig.height = 8, fig.width = 10}
+q1b <- list(); p_gc <- list()
+for (g in c("GD2_IMC", "GD2_IF")) {
+  for (s in c("mean", "frac")) {
+    x <- paste0(s, "_", g); y <- paste0(s, "_CD34")
+    rc <- roi_cor(x, y, "1b GD2 vs CD34")
+    q1b[[x]] <- data.frame(x, y, naive_rho = round(rc$naive$estimate, 2), naive_p = signif(rc$naive$p.value, 2),
+                           within_rho = if (is.null(rc$within)) NA else round(rc$within$estimate, 2),
+                           within_p   = if (is.null(rc$within)) NA else signif(rc$within$p.value, 2))
+    p_gc[[x]] <- scatter_tp(roi, x, y, x, y, paste(g, "vs CD34 per ROI"))
+  }
+  r <- per_sample_rho(cells, g, "CD34")
+  w <- safe(wilcox.test(r$rho, mu = 0, exact = FALSE))
+  if (!is.null(w)) add_result("1b GD2 vs CD34", "cell level, per-sample Spearman (median), Wilcoxon", "all", g, "CD34",
+                              nrow(r), median(r$rho), "median rho", w$p.value)
+  q1b[[paste(g, "cells")]] <- data.frame(x = g, y = "CD34 (cell level, median per-sample rho)",
+                                         naive_rho = round(median(r$rho), 2), naive_p = if (is.null(w)) NA else signif(w$p.value, 2),
+                                         within_rho = NA, within_p = NA)
+}
+knitr::kable(bind_rows(q1b), row.names = FALSE)
+p_gc_all <- wrap_plots(p_gc, ncol = 2, guides = "collect")
+p_gc_all
+save_plot(p_gc_all, "Q1b_GD2_CD34_ROI.png", 10, 8)
+```
+
+# 2. CD34+ HSPCs, CD34 and GD2 vs tumor infiltration
+
+Per sample:
+
+* **IMC infiltration**: % of the sample's cells in the `tumor` metacluster (as `pct_tumor` in 05.1);
+* **clinical infiltration**: `r params$clinical_col` from the metadata;
+* **HSPC share**: `r params$hspc_label` among the **non-tumor** cells, so that tumor cells do not lower it by simply taking up room (as 05.2 compares immune cell types within the immune cells, `analysis/05.2_BM_DA.Rmd`);
+* **CD34 and GD2 expression**: mean over all cells and share of CD34+ / GD2+ cells (between-sample levels: see the scaling caveat).
+
+Models: Spearman correlation; for the HSPC share and the + fractions a binomial mixed model `cbind(k, n − k) ~ scale(infiltration) + (1 | patient) + (1 | sample)` (the sample term absorbs overdispersion); for mean expression a linear mixed model with a patient intercept. Fitted on all samples (control BM included, infiltration 0) and on patient samples only.
+
+```{r sample-table}
+samp <- cells %>% group_by(fm_id) %>%
+  summarise(patient_id = first(patient_id), timepoint = first(timepoint), n = n(),
+            n_tumor = sum(is_tumor), n_nontumor = sum(!is_tumor), n_hspc = sum(is_hspc & !is_tumor),
+            across(all_of(c("CD34", "GD2_IMC", "GD2_IF")), mean, .names = "mean_{.col}"),
+            k_CD34 = sum(CD34_pos), k_GD2_IMC = sum(GD2_IMC_pos), k_GD2_IF = sum(GD2_IF_pos),
+            .groups = "drop") %>%
+  filter(n >= params$min_cells) %>%
+  mutate(imc_infil = 100 * n_tumor / n, hspc_share = 100 * n_hspc / n_nontumor,
+         frac_CD34 = k_CD34 / n, frac_GD2_IMC = k_GD2_IMC / n, frac_GD2_IF = k_GD2_IF / n)
+if (has_clin) samp <- left_join(samp, clin, by = "fm_id") else samp$clin_infil <- NA_real_
+write.csv(samp, file.path(table_dir, "Q2_per_sample.csv"), row.names = FALSE)
+infil <- c(imc_infil = "IMC infiltration (% tumor cells)")
+if (has_clin) infil <- c(infil, clin_infil = paste0("clinical infiltration (", params$clinical_col, ")"))
+```
+
+```{r infil-agreement, eval = has_clin, fig.height = 4, fig.width = 5}
+p_ag <- scatter_tp(samp, "clin_infil", "imc_infil", infil[["clin_infil"]], infil[["imc_infil"]],
+                   "IMC vs clinical infiltration")
+add_result("2 infiltration", "IMC vs clinical infiltration (Spearman)", "samples", "clin_infil", "imc_infil",
+           sum(complete.cases(samp[, c("clin_infil", "imc_infil")])),
+           cor(samp$clin_infil, samp$imc_infil, method = "spearman", use = "complete.obs"), "rho",
+           cor.test(samp$clin_infil, samp$imc_infil, method = "spearman", exact = FALSE)$p.value)
+p_ag
+save_plot(p_ag, "Q2_IMC_vs_clinical_infiltration.png", 5, 4)
+```
+
+```{r infil-models}
+binom_glmm <- function(d, k, n, xv) {
+  d <- d[!is.na(d[[xv]]) & d[[n]] > 0, ]
+  d$xs <- as.numeric(scale(d[[xv]])); d$k <- d[[k]]; d$nk <- d[[n]] - d[[k]]
+  m <- glmer(cbind(k, nk) ~ xs + (1 | patient_id) + (1 | fm_id), data = d, family = binomial,
+             control = glmerControl(optimizer = "bobyqa", check.conv.singular = "ignore"))
+  m0 <- update(m, . ~ . - xs)
+  c(n = nrow(d), OR_per_SD = exp(fixef(m)[["xs"]]), p = anova(m0, m)[2, "Pr(>Chisq)"])
+}
+lin_lmm <- function(d, yv, xv) {
+  d <- d[!is.na(d[[xv]]) & !is.na(d[[yv]]), ]
+  d$xs <- as.numeric(scale(d[[xv]])); d$y <- d[[yv]]
+  m  <- lmer(y ~ xs + (1 | patient_id), data = d, REML = FALSE, control = lmerControl(check.conv.singular = "ignore"))
+  m0 <- update(m, . ~ . - xs)
+  c(n = nrow(d), beta_per_SD = fixef(m)[["xs"]], p = anova(m0, m)[2, "Pr(>Chisq)"])
+}
+binom_out <- c(hspc_share = "n_hspc/n_nontumor", frac_CD34 = "k_CD34/n", frac_GD2_IMC = "k_GD2_IMC/n", frac_GD2_IF = "k_GD2_IF/n")
+mean_out  <- c("mean_CD34", "mean_GD2_IMC", "mean_GD2_IF")
+q2 <- list()
+for (sub in c("all samples", "patients only")) {
+  d <- if (sub == "all samples") samp else samp[samp$timepoint != "control", ]
+  for (xv in names(infil)) {
+    for (yv in names(binom_out)) {
+      kn <- strsplit(binom_out[[yv]], "/")[[1]]
+      sp <- suppressWarnings(cor.test(d[[xv]], d[[yv]], method = "spearman", exact = FALSE))
+      add_result("2 infiltration", paste0("Spearman, ", sub), "samples", xv, yv, sum(complete.cases(d[, c(xv, yv)])),
+                 sp$estimate, "rho", sp$p.value)
+      g <- safe(binom_glmm(d, kn[1], kn[2], xv))
+      if (!is.null(g)) add_result("2 infiltration", paste0("binomial GLMM, ", sub), "samples", xv, yv, g[["n"]],
+                                  g[["OR_per_SD"]], "OR per SD of infiltration", g[["p"]])
+      q2[[length(q2) + 1]] <- data.frame(samples = sub, x = xv, y = yv, rho = round(sp$estimate, 2), p_spearman = signif(sp$p.value, 2),
+                                         model = "binomial GLMM", effect = if (is.null(g)) NA else round(g[["OR_per_SD"]], 2),
+                                         p_model = if (is.null(g)) NA else signif(g[["p"]], 2))
+    }
+    for (yv in mean_out) {
+      sp <- suppressWarnings(cor.test(d[[xv]], d[[yv]], method = "spearman", exact = FALSE))
+      add_result("2 infiltration", paste0("Spearman, ", sub), "samples", xv, yv, sum(complete.cases(d[, c(xv, yv)])),
+                 sp$estimate, "rho", sp$p.value)
+      l <- safe(lin_lmm(d, yv, xv))
+      if (!is.null(l)) add_result("2 infiltration", paste0("LMM (patient intercept), ", sub), "samples", xv, yv, l[["n"]],
+                                  l[["beta_per_SD"]], "change per SD of infiltration", l[["p"]])
+      q2[[length(q2) + 1]] <- data.frame(samples = sub, x = xv, y = yv, rho = round(sp$estimate, 2), p_spearman = signif(sp$p.value, 2),
+                                         model = "LMM", effect = if (is.null(l)) NA else signif(l[["beta_per_SD"]], 2),
+                                         p_model = if (is.null(l)) NA else signif(l[["p"]], 2))
+    }
+  }
+}
+knitr::kable(bind_rows(q2), row.names = FALSE,
+             caption = "effect: odds ratio (binomial GLMM) or change in mean intensity (LMM) per SD of infiltration")
+```
+
+```{r infil-plots, fig.height = 9, fig.width = 11}
+ylabs <- c(hspc_share = "HSPCs, % of non-tumor cells", frac_CD34 = "CD34+ cells, fraction",
+           mean_CD34 = "mean CD34", frac_GD2_IMC = "GD2(IMC)+ cells, fraction", frac_GD2_IF = "GD2(IF)+ cells, fraction",
+           mean_GD2_IF = "mean GD2 (IF)")
+for (xv in names(infil)) {
+  p <- wrap_plots(lapply(names(ylabs), function(yv) scatter_tp(samp, xv, yv, infil[[xv]], ylabs[[yv]], ylabs[[yv]])),
+                  ncol = 3, guides = "collect")
+  print(p)
+  save_plot(p, paste0("Q2_vs_", xv, ".png"), 11, 7)
+}
+```
+
+## By BM sample type
+
+```{r q2-timepoint, fig.height = 7, fig.width = 11}
+tp_vars <- c(imc_infil = "IMC infiltration (%)", hspc_share = "HSPCs, % of non-tumor", frac_CD34 = "CD34+ fraction",
+             mean_CD34 = "mean CD34", frac_GD2_IMC = "GD2(IMC)+ fraction", frac_GD2_IF = "GD2(IF)+ fraction")
+if (has_clin) tp_vars <- c(clin_infil = "clinical infiltration", tp_vars)
+for (v in names(tp_vars)) add_result("2 infiltration", "Kruskal-Wallis across timepoints", "samples", v, "timepoint",
+                                     sum(!is.na(samp[[v]])), NA, "", kw_tp(samp, v))
+p_tp2 <- wrap_plots(lapply(names(tp_vars), function(v) box_tp(samp, v, tp_vars[[v]], tp_vars[[v]])), ncol = 3)
+p_tp2
+save_plot(p_tp2, "Q2_by_timepoint.png", 11, 7)
+
+# Does the HSPC-infiltration association change with the timepoint? (patients only)
+d <- samp[samp$timepoint != "control", ] %>% mutate(timepoint = droplevels(timepoint))
+tp_rho <- d %>% group_by(timepoint) %>% filter(n() >= 5) %>%
+  summarise(n = n(), rho = cor(imc_infil, hspc_share, method = "spearman"),
+            p = cor.test(imc_infil, hspc_share, method = "spearman", exact = FALSE)$p.value, .groups = "drop")
+knitr::kable(tp_rho, digits = 3, caption = "HSPC share vs IMC infiltration, Spearman within each BM sample type")
+for (i in seq_len(nrow(tp_rho))) add_result("2 infiltration", paste0("Spearman within timepoint ", tp_rho$timepoint[i]),
+                                            "samples", "imc_infil", "hspc_share", tp_rho$n[i], tp_rho$rho[i], "rho", tp_rho$p[i])
+```
+
+# 3. CD34 vs Ki67 and CXCR4 across ROIs
+
+ROI-level means over all cells and the share of + cells, naive and within-sample as in 1b, with the per-timepoint correlations in the summary table. The per-sample cell-level rho (all cells) tells whether CD34-high cells are themselves Ki67- or CXCR4-high.
+
+```{r cd34-ki67-cxcr4, fig.height = 8, fig.width = 10}
+q3 <- list(); p3 <- list()
+for (y in c("Ki67", "CXCR4")) {
+  for (s in c("mean", "frac")) {
+    xv <- paste0(s, "_CD34"); yv <- paste0(s, "_", y)
+    rc <- roi_cor(xv, yv, paste("3 CD34 vs", y))
+    q3[[yv]] <- data.frame(x = xv, y = yv, naive_rho = round(rc$naive$estimate, 2), naive_p = signif(rc$naive$p.value, 2),
+                           within_rho = if (is.null(rc$within)) NA else round(rc$within$estimate, 2),
+                           within_p   = if (is.null(rc$within)) NA else signif(rc$within$p.value, 2))
+    p3[[yv]] <- scatter_tp(roi, xv, yv, xv, yv, paste("CD34 vs", y, "per ROI"))
+  }
+  r <- per_sample_rho(cells, "CD34", y)
+  w <- safe(wilcox.test(r$rho, mu = 0, exact = FALSE))
+  if (!is.null(w)) add_result(paste("3 CD34 vs", y), "cell level, per-sample Spearman (median), Wilcoxon", "all", "CD34", y,
+                              nrow(r), median(r$rho), "median rho", w$p.value)
+  q3[[paste(y, "cells")]] <- data.frame(x = "CD34", y = paste(y, "(cell level, median per-sample rho)"),
+                                        naive_rho = round(median(r$rho), 2), naive_p = if (is.null(w)) NA else signif(w$p.value, 2),
+                                        within_rho = NA, within_p = NA)
+}
+knitr::kable(bind_rows(q3), row.names = FALSE)
+p3_all <- wrap_plots(p3, ncol = 2, guides = "collect")
+p3_all
+save_plot(p3_all, "Q3_CD34_Ki67_CXCR4_ROI.png", 10, 8)
+```
+
+```{r q3-timepoint, fig.height = 4, fig.width = 11}
+roi_vars <- c(mean_CD34 = "mean CD34", mean_Ki67 = "mean Ki67", mean_CXCR4 = "mean CXCR4")
+for (v in names(roi_vars)) add_result("3 CD34 vs Ki67/CXCR4", "ROI level, Kruskal-Wallis across timepoints", "all", v,
+                                      "timepoint", sum(!is.na(roi[[v]])), NA, "", kw_tp(roi, v))
+p_tp3 <- wrap_plots(lapply(names(roi_vars), function(v) box_tp(roi, v, roi_vars[[v]], paste(roi_vars[[v]], "per ROI"))), ncol = 3)
+p_tp3
+save_plot(p_tp3, "Q3_by_timepoint.png", 11, 4)
+```
+
+# Summary of all tests
+
+```{r summary}
+res <- bind_rows(results)
+res$p_adj_BH <- signif(p.adjust(res$p, method = "BH"), 3)
+write.csv(res, file.path(table_dir, "summary_all_tests.csv"), row.names = FALSE)
+knitr::kable(res, row.names = FALSE)
+```
+
+Tables are written to `r table_dir`, figures to `r plot_dir`.
+
+```{r session-info}
+sessionInfo()
+```
