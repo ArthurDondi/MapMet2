@@ -990,7 +990,7 @@ As in MapMetSC, the cells of the **granulocyte metacluster** are re-classified i
 | band cell | `r GRANULOCYTE_THRESHOLDS[["band_cell"]]` ≤ solidity < `r GRANULOCYTE_THRESHOLDS[["myelocyte"]]` |
 | neutrophil | < `r GRANULOCYTE_THRESHOLDS[["band_cell"]]` |
 
-The four states become the cell types of these cells, and `granulocytes` is their metacluster. The cell type they had before the split is kept in `celltype_before_maturity`. The histograms below show the solidity of these cells with the three thresholds, to check whether the split follows the shape of the distribution. They are saved to `plots/04_phenotyping/granulocyte_maturity/`.
+The four states become the cell types of these cells, and `granulocytes` is their metacluster. The cell type they had before the split is kept in `celltype_before_maturity`. The histograms below show the solidity of these cells with the three thresholds, to check whether the split follows the shape of the distribution. To check whether a shift between BM sample types is specific to the granulocytes or affects all cells (e.g. a staining or segmentation effect of the timepoint), a last figure shows, under each BM sample type's granulocytes, the solidity of all the other cells (all metaclusters except the granulocytes and `other`), with the median of each panel (`solidity_median_by_timepoint_granulocytes_vs_other_cells.csv`). They are saved to `plots/04_phenotyping/granulocyte_maturity/`.
 
 ```{r granulocyte-maturity, fig.width = 10, fig.height = 4.5}
 spe$celltype_before_maturity <- spe$celltype
@@ -1073,6 +1073,50 @@ if (any(in_gran)) {
     save_plot(p_gh_ct, "granulocyte_solidity_histogram_by_celltype.pdf", width = 10,
               height = 1.6 * length(unique(gran$before)) + 1.2, subdir = "granulocyte_maturity")
   }
+
+  # Timepoint effect on all cells? Per BM sample type, the granulocytes (by
+  # state) above the solidity of all the other cells (not granulocytes, not the
+  # metacluster "other"), same x axis and thresholds; per panel the number of
+  # cells and the median solidity (dotted line).
+  is_other <- !is.na(meta_chr) & norm_label(meta_chr) == "other"
+  non_gran <- !in_gran & !is.na(meta_chr) & !is_other
+  grp_lev  <- c("granulocytes", "other cells")
+  both <- rbind(
+    data.frame(solidity = gran$solidity, fill = as.character(gran$state), timepoint = gran$timepoint, group = "granulocytes"),
+    data.frame(solidity = sol[non_gran], fill = "other cells", group = "other cells",
+               timepoint = factor(spe$timepoint[non_gran], levels = tp_levels)))
+  both <- both[!is.na(both$solidity) & !is.na(both$timepoint), ]
+  both$fill  <- factor(both$fill, levels = c(GRANULOCYTE_STATES, "other cells"))
+  panel_lev  <- as.vector(t(outer(levels(droplevels(both$timepoint)), grp_lev, paste, sep = ": ")))
+  both$panel <- factor(paste(both$timepoint, both$group, sep = ": "), levels = panel_lev)
+  both$panel <- droplevels(both$panel)
+  stat_both <- both %>% group_by(panel, timepoint, group) %>%
+    summarise(n = n(), median = median(solidity), .groups = "drop") %>%
+    mutate(label = paste0(" n = ", format(n, big.mark = ",", trim = TRUE), ", median = ", round(median, 3)))
+  x_lo2 <- max(0, stats::quantile(both$solidity, 0.001, na.rm = TRUE) - 0.01)
+  p_gh_all <- ggplot(both, aes(solidity, fill = fill)) +
+    geom_histogram(binwidth = 0.0025, boundary = thr[["myeloblast"]], colour = NA) +
+    geom_vline(data = thr_df, aes(xintercept = x), linetype = "dashed", linewidth = 0.4) +
+    geom_vline(data = stat_both, aes(xintercept = median), linetype = "dotted", linewidth = 0.5, colour = "firebrick") +
+    geom_text(data = stat_both, aes(x = x_lo2, y = Inf, label = label), inherit.aes = FALSE,
+              hjust = 0, vjust = 1.3, size = 2.6) +
+    facet_wrap(~ panel, ncol = 1, scales = "free_y", strip.position = "right") +
+    scale_fill_manual(values = c(col_states, "other cells" = "#C9A66B"), drop = FALSE, name = NULL) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.25))) +
+    coord_cartesian(xlim = c(x_lo2, 1)) +
+    labs(x = "solidity (nuclear roundness)", y = "cells",
+         title = "Solidity per BM sample type: granulocytes vs all other cells (without the metacluster other)",
+         subtitle = "dashed: maturity thresholds; dotted red: median of the panel") +
+    theme_classic(base_size = 10) +
+    theme(legend.position = "top", strip.text.y.right = element_text(angle = 0, hjust = 0))
+  print(p_gh_all)
+  save_plot(p_gh_all, "granulocyte_solidity_histogram_by_timepoint_vs_other_cells.pdf", width = 11,
+            height = 1.3 * nlevels(both$panel) + 1.5, subdir = "granulocyte_maturity")
+  write.csv(stat_both[, c("timepoint", "group", "n", "median")],
+            file.path(table_dir, "solidity_median_by_timepoint_granulocytes_vs_other_cells.csv"), row.names = FALSE)
+  print(knitr::kable(tidyr::pivot_wider(stat_both[, c("timepoint", "group", "median")], names_from = group,
+                                        values_from = median), digits = 3,
+                     caption = "Median solidity per BM sample type: granulocytes and all other cells (without 'other')"))
 }
 ```
 
