@@ -201,7 +201,7 @@ if (!annotated) {
     # one image per cell with every channel in grayscale ("" skips it).
     ct_inv_celltype = "PDL1+ neuroblast-like Tu",
     ct_inv_n_cells  = 10,
-    # ... and the whole ROI with the most cells of that type, every channel in
+    # ... and every ROI with cells of that type, whole, every channel in
     # grayscale with those cells outlined in red (FALSE skips it)
     ct_inv_roi      = TRUE
   )

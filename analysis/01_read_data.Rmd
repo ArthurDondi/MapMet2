@@ -377,6 +377,44 @@ p_cohort
 save_plot(p_cohort, "cohort_overview.pdf", width = max(9, 2.5 + 0.075 * nrow(cohort)), height = 3.2)
 ```
 
+The same overview with the IDs, twice as wide (`cohort_overview_with_IDs.pdf`; `cohort_overview.pdf` above is unchanged): the patient ID under each column and, in each BM sample tile, the ID(s) of the sample(s) of that patient at that timepoint (`Sample_ID`, e.g. `11-136`, as in the image names; several samples are joined with " / "). The sample IDs are left out when they are all equal to the patient IDs.
+
+```{r cohort-overview-ids, fig.width=18, fig.height=7}
+# Sample ID(s) per patient and timepoint
+sid <- bm_meta %>%
+  filter(timepoint %in% tp_cols) %>%
+  distinct(patient_id, timepoint, Sample_ID) %>%
+  group_by(patient_id, timepoint) %>%
+  summarise(sid = paste(sort(unique(as.character(Sample_ID))), collapse = " / "), .groups = "drop") %>%
+  filter(patient_id %in% levels(cohort$patient_id)) %>%
+  mutate(patient_id = factor(patient_id, levels = levels(cohort$patient_id)))
+show_sid <- any(sid$sid != as.character(sid$patient_id))
+
+# availability tracks, taller, with the sample ID(s) written vertically in each tile
+p_avail_ids <- lapply(tp_cols, function(tp) {
+  p <- tile_track(tp, COL_AVAIL, c("yes", "no"), "BM sample", paste0("BM (", tp, ")"))
+  if (show_sid)
+    p <- p + geom_text(data = sid[sid$timepoint == tp, ], aes(x = patient_id, y = 1, label = sid),
+                       inherit.aes = FALSE, angle = 90, size = 2.2)
+  p
+})
+# patient IDs under the last track
+p_prog_ids <- p_prog +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7),
+        plot.margin = margin(0, 2, 2, 2))
+
+p_cohort_ids <- wrap_plots(c(list(p_age), p_avail_ids, list(p_sex, p_mycn, p_1p, p_prog_ids)), ncol = 1) +
+  plot_layout(heights = c(2, rep(if (show_sid) 1.6 else 0.5, length(p_avail_ids)), rep(0.5, 4)),
+              guides = "collect") &
+  theme(legend.direction = "vertical", legend.box = "vertical",
+        legend.justification = "top")
+
+p_cohort_ids
+
+save_plot(p_cohort_ids, "cohort_overview_with_IDs.pdf",
+          width = 2 * max(9, 2.5 + 0.075 * nrow(cohort)), height = if (show_sid) 7 else 4)
+```
+
 ## Save object
 
 Finally, the generated SPE object can be saved for further downstream processing and analysis.
