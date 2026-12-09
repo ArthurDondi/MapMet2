@@ -40,6 +40,12 @@ helper script `00_MapMet_color_code.R`, which every step sources.
       [immune metaclusters](05.1_BM_cellularcomm_immune_metacluster.html)
     - [5.2 Differential abundance](05.2_BM_DA.html) — control vs patient BM,
       timepoints and relapse (all samples and paired only), MYCN status and communities
+    - [5.3 Tumor infiltration](05.3_BM_infiltration.html) — within each BM sample
+      type, the non-tumor cell types along the % tumor cells (continuous axis)
+    - Tumor label-transfer variant (optional, tumor cells relabelled with the
+      MapMetSC transferred tumor labels):
+      [5.1 communities, all cell types](05.1_BM_cellularcomm_all_tumor_transfer.html),
+      [5.2 differential abundance](05.2_BM_DA_tumor_transfer.html)
 6. Validation by correlation with reference scRNA-seq datasets
     - [6.1 Fetahu et al. (neuroblastoma bone marrow)](06.1_correlation_Fetahu.html)
     - [6.2 Lee et al. (healthy bone marrow)](06.2_correlation_Lee.html)

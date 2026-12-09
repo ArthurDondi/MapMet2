@@ -89,13 +89,20 @@ COL_METACLUSTER <- c(
 # T1 / T2. Normal (non-infiltrated) control BM samples get the label "control".
 TIMEPOINT_RELABEL <- c("DE" = "DE", "RE1" = "T1", "RE2" = "T2", "REL" = "REL")
 TIMEPOINT_LEVELS  <- c("control", "DE", "T1", "T2", "REL")
+# Chosen apart from the red / blue of the yes / no tracks (COL_YNH) and the
+# community colors; the two treatment timepoints are two shades of pink.
 COL_TIMEPOINT <- c(
-  "control" = "#969696",  # grey
-  "DE"      = "#2C7BB6",  # diagnosis: blue
-  "T1"      = "#ABD9E9",  # treatment timepoint 1: light blue
-  "T2"      = "#FDAE61",  # treatment timepoint 2: orange
-  "REL"     = "#D7191C"   # relapse: red
+  "control" = "#5F5F5F",  # dark grey
+  "DE"      = "#1B9E77",  # diagnosis: teal green
+  "T1"      = "#F1A7D6",  # treatment timepoint 1: light pink
+  "T2"      = "#C51B7D",  # treatment timepoint 2: magenta
+  "REL"     = "#E6AB02"   # relapse: mustard
 )
+
+# ---- Cellular communities (05.1 / 05.2) --------------------------------------
+# Community 1, 2, ... in this order; apart from COL_TIMEPOINT and COL_YNH.
+COL_COMMUNITY <- c("#00B4D8", "#6A3D9A", "#A6611A", "#B2DF8A",
+                   "#FF7F00", "#CAB2D6", "#2F4F4F", "#FFE119")
 
 # ---- Patient cohort overview tracks (01_read_data.Rmd cohort figure) -------
 # Sample availability per timepoint (yes / no tiles).

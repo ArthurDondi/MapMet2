@@ -28,6 +28,10 @@ params:
   # Maximum number of cells drawn per UMAP plot (one fixed random subset for all
   # plots); the UMAP embedding itself is computed on all cells.
   umap_max_cells: 50000
+  # Variant (easy to remove): tumor cells re-labelled with their SingleR-
+  # transferred MapMetSC tumor type, in spe$celltype_tumor_transfer (section
+  # "Variant: tumor cell types from the label transfer"). FALSE skips it.
+  tumor_transfer_variant: TRUE
 ---
 
 ```{r setup, include=FALSE}
@@ -1317,6 +1321,70 @@ for (cl in clusters) {
 }
 report_skipped(skipped_ct, "per-celltype")
 ```
+## Variant: tumor cell types from the label transfer
+
+A variant of the annotation, kept next to it (it does not change `celltype`): in `celltype_tumor_transfer`, the cells of the tumor metacluster whose SingleR-transferred MapMetSC label is a MapMetSC tumor type (metacluster `tumor` in MapMetSC) take that label (e.g. `neuroblast-like Tu`, `CD44+ Tu`, `GD2neg Tu`); tumor cells that got a non-tumor label keep their annotation, and all other cells are unchanged, so the tumor metacluster keeps its cells. The UMAP and bubble plot of this variant are in `plots/04_phenotyping/tumor_transfer/`; 05.1 (all cell types) and 05.2 are run on it a second time when `tumor_transfer_variant` is TRUE in `run_analysis.R` (outputs `05.1_BM_cellularcomm_tumor_transfer/` and `05.2_BM_DA_tumor_transfer/`). To remove the variant, set `tumor_transfer_variant <- FALSE` in `run_analysis.R` (or delete this section and that flag).
+
+```{r tumor-transfer-variant, eval = isTRUE(params$tumor_transfer_variant) && exists("transfer_ok") && isTRUE(transfer_ok), fig.width = 16, fig.height = 8}
+meta_chr <- as.character(spe$metacluster)
+is_tum   <- !is.na(meta_chr) & norm_label(meta_chr) == "tumor"
+tr_tum   <- !is.na(spe$metacluster_transfer) & norm_label(spe$metacluster_transfer) == "tumor"
+relab    <- is_tum & tr_tum
+ct_tt    <- as.character(spe$celltype)
+ct_tt[relab] <- as.character(spe$celltype_transfer[relab])
+message("[04_phenotyping] tumor_transfer variant: ", sum(relab), " of ", sum(is_tum),
+        " tumor cells re-labelled with their transferred MapMetSC tumor type")
+
+# display order: the tumor block of celltype_ordered replaced by the new tumor
+# types (MapMetSC palette order), everything else unchanged
+old_lv  <- levels(spe$celltype_ordered)
+tum_old <- old_lv[old_lv %in% unique(as.character(spe$celltype[is_tum]))]
+new_tum <- unique(ct_tt[is_tum])
+new_tum <- c(intersect(names(COL_CELLTYPE), new_tum), sort(setdiff(new_tum, names(COL_CELLTYPE))))
+first   <- if (length(tum_old)) match(TRUE, old_lv %in% tum_old) else length(old_lv) + 1
+lv_tt   <- unique(c(old_lv[seq_len(first - 1)], new_tum, setdiff(old_lv[seq_along(old_lv) >= first], tum_old)))
+lv_tt   <- lv_tt[lv_tt %in% ct_tt]
+spe$celltype_tumor_transfer <- factor(ct_tt, levels = lv_tt)
+
+# colors: the annotation's colors, MapMetSC colors for the transferred tumor types
+col_tt <- complete_palette(lv_tt, COL_CELLTYPE)
+keep   <- intersect(names(col_celltype), lv_tt)
+col_tt[keep] <- col_celltype[keep]
+metadata(spe)$color_vectors$col_celltype_tumor_transfer <- col_tt[lv_tt]
+
+# annotated tumor cell type -> cell type in the variant
+tt_tab <- as.data.frame.matrix(table(annotation = droplevels(factor(spe$celltype[is_tum])),
+                                     variant = droplevels(spe$celltype_tumor_transfer[is_tum])))
+write.csv(cbind(annotation = rownames(tt_tab), tt_tab), file.path(table_dir, "tumor_transfer_variant_vs_annotation.csv"),
+          row.names = FALSE)
+print(knitr::kable(tt_tab, caption = "Tumor cells: annotated cell type (rows) vs cell type in the tumor_transfer variant (columns)"))
+
+# UMAP and bubble plot of the variant, in plots/04_phenotyping/tumor_transfer/
+p_tt <- dittoDimPlot(spe[, umap_cells], var = "celltype_tumor_transfer",
+             reduction.use = "UMAP", size = 0.5, do.label = FALSE,
+             order = "randomize", legend.show = TRUE) +
+  scale_color_manual(values = metadata(spe)$color_vectors$col_celltype_tumor_transfer) +
+  theme(legend.title = element_blank(), aspect.ratio = 1) +
+  ggtitle("Cell types on UMAP - tumor cells with their transferred MapMetSC tumor type")
+save_plot(p_tt, "umap-celltypes_tumor_transfer.pdf", width = 16, height = 8, subdir = "tumor_transfer")
+print(p_tt)
+
+plot_dir_main <- plot_dir
+plot_dir <- file.path(plot_dir_main, "tumor_transfer")   # read by plot_cluster_bubble()
+dir.create(plot_dir, showWarnings = FALSE, recursive = TRUE)
+plot_cluster_bubble(
+  cluster_col = "celltype_tumor_transfer",
+  save_name = "bubbleplot-celltypes_tumor_transfer.pdf",
+  annotation_level = "metacluster",
+  group_col = "timepoint",
+  group_colors = col_timepoint,
+  ncells_break_at = "auto",
+  plot_width      = 13,
+  plot_height     = 11.5
+)
+plot_dir <- plot_dir_main
+```
+
 ## Cell counts per sample
 
 Number of cells of each cell type (one line per cell type, in display order), written to `<output>/tables/04_phenotyping/celltype_counts_per_sample.csv`:

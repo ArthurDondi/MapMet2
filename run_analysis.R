@@ -63,11 +63,16 @@ n_communities <- c(all                = "auto",   # all cell types
                    metacluster        = "auto",   # metaclusters (all cells)
                    immune_metacluster = "auto")   # metaclusters of the immune cells
 community_variant   <- "all"      # 05.2: 05.1 variant whose communities are compared ("" = none)
+# Variant (easy to revert: set FALSE): tumor cells re-labelled with their
+# SingleR-transferred MapMetSC tumor type (04, needs MAPMET2_REFERENCE); 05.1
+# (all cell types) and 05.2 are then run a second time on it, into
+# 05.1_BM_cellularcomm_tumor_transfer/ and 05.2_BM_DA_tumor_transfer/.
+tumor_transfer_variant <- TRUE
 min_cells_sample    <- 100        # 05.1 / 05.2: samples with fewer cells are left out (communities, DA)
 annotation_file     <- Sys.getenv("MAPMET2_ANNOTATION", "")               # "" = the workbook in <output>/annotation/ (see 04)
 annotation_fallback <- Sys.getenv("MAPMET2_ANNOTATION_FALLBACK", "none")  # "none" (two-pass) or "transfer"
 
-# First step to render: "01" (everything), "02", "03", "04", "05" (05.1 communities + 05.2 DA),
+# First step to render: "01" (everything), "02", "03", "04", "05" (05.1 communities + 05.2 DA + 05.3 infiltration),
 # "06" (06.1 Fetahu + 06.2 Lee) or "07" (images); a step renders every step after it
 # too. Earlier steps are skipped and their saved spe_*.rds objects are used,
 # e.g. "04" to redo the phenotyping / annotation without re-running read + QC.
@@ -99,7 +104,8 @@ pheno_params <- c(main_params, list(reference           = reference,
                                     annotation_file     = annotation_file,
                                     annotation_fallback = annotation_fallback,
                                     k_values            = k_values,
-                                    umap_max_cells      = umap_max_cells))
+                                    umap_max_cells      = umap_max_cells,
+                                    tumor_transfer_variant = tumor_transfer_variant))
 comm_params  <- c(main_params, list(min_cells = min_cells_sample))
 da_params    <- c(main_params, list(min_cells = min_cells_sample, community_variant = community_variant))
 corr_params  <- list(input = input, output = output, public = public, umap_max_cells = umap_max_cells)
@@ -160,6 +166,22 @@ if (!annotated) {
                finally = unlink(rmd_variant))
     }
     render_step("analysis/05.2_BM_DA.Rmd", da_params)   # control / timepoints / MYCN comparisons
+    render_step("analysis/05.3_BM_infiltration.Rmd", comm_params)   # cell types vs tumor infiltration
+
+    # Variant: tumor cell types from the label transfer (05.1 on all cell types + 05.2)
+    if (tumor_transfer_variant) {
+      tt <- list(celltype_col = "celltype_tumor_transfer", out_suffix = "_tumor_transfer")
+      rmd_tt <- "analysis/05.1_BM_cellularcomm_all_tumor_transfer.Rmd"
+      file.copy("analysis/05.1_BM_cellularcomm.Rmd", rmd_tt, overwrite = TRUE)
+      tryCatch(render_step(rmd_tt, c(comm_params, tt, list(cluster_on = "all",
+                                                           n_communities = n_communities[["all"]]))),
+               finally = unlink(rmd_tt))
+      rmd_tt <- "analysis/05.2_BM_DA_tumor_transfer.Rmd"
+      file.copy("analysis/05.2_BM_DA.Rmd", rmd_tt, overwrite = TRUE)
+      tryCatch(render_step(rmd_tt, c(main_params, tt, list(min_cells = min_cells_sample,
+                                                           community_variant = "all"))),
+               finally = unlink(rmd_tt))
+    }
   }
 
   # --- Validation by correlation with reference scRNA-seq datasets ----------

@@ -16,6 +16,11 @@ params:
   min_cells_compartment: 10
   # FDR cutoff used to mark significant results
   fdr: 0.1
+  # Cell-type column used (and suffix of the output folders): "celltype" with
+  # "" = the annotation; "celltype_tumor_transfer" with "_tumor_transfer" = the
+  # 04 variant with the transferred MapMetSC tumor types
+  celltype_col: "celltype"
+  out_suffix: ""
   # 05.1 variant whose communities (clustered across timepoints) are compared
   # (communities_BM_<variant>.csv); "" = no community comparison
   community_variant: "all"
@@ -24,7 +29,7 @@ params:
 ```{r setup, include=FALSE}
 # Boxplots of each design in their own subfolder: unpaired/ (all samples, patient
 # blocked when applicable) and paired_only/ (patients sampled in both groups)
-plot_dir <- file.path(params$output, "plots/05.2_BM_DA")
+plot_dir <- file.path(params$output, paste0("plots/05.2_BM_DA", params$out_suffix))
 for (sd in c("unpaired", "paired_only")) dir.create(file.path(plot_dir, sd), recursive = TRUE, showWarnings = FALSE)
 
 # CSV tables: <output>/tables/<same subfolder as the plots>
@@ -74,6 +79,8 @@ Two designs are used:
 
 The boxplots of each design are saved to `plots/05.2_BM_DA/unpaired/` and `plots/05.2_BM_DA/paired_only/`; the overview plots (both designs side by side) and the results table (column `design`) cover both.
 
+`r if (params$celltype_col != "celltype") paste0("**Cell-type variant:** this report uses the cell types of ", params$celltype_col, " (see 04, \"Variant: tumor cell types from the label transfer\") and the communities of the same 05.1 variant; its outputs are in plots/05.2_BM_DA", params$out_suffix, "/ and tables/05.2_BM_DA", params$out_suffix, "/.") else ""`
+
 Each comparison is run at four levels, as in MapMetSC: metaclusters, all cell types, tumor cell types (within the tumor cells) and immune cell types (within the immune cells, i.e. all metaclusters except `tumor`, `mesenchymal` and `other`). Comparing immune cell types within the immune compartment keeps the tumor infiltration of the patient BM from lowering every immune proportion. The tumor level is skipped for the comparisons with the control BM, which has no tumor cells.
 
 ## Load libraries
@@ -102,6 +109,17 @@ for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_cod
 col_celltype    <- metadata(spe)$color_vectors$col_celltype_ordered
 col_metacluster <- metadata(spe)$color_vectors$col_metacluster
 ct_levels       <- levels(spe$celltype_ordered)
+# Cell types: the annotation, or a variant column of 04 (params$celltype_col)
+ct_col <- params$celltype_col
+if (!ct_col %in% colnames(colData(spe)))
+  stop("Column '", ct_col, "' not in spe_04_phenotyping.rds: re-run 04 with the variant enabled ",
+       "(e.g. tumor_transfer_variant = TRUE for celltype_tumor_transfer).")
+if (ct_col != "celltype") {
+  spe$celltype <- as.character(colData(spe)[[ct_col]])
+  col_celltype <- metadata(spe)$color_vectors[[paste0("col_", ct_col)]]
+  ct_levels    <- levels(colData(spe)[[ct_col]])
+  message("Cell types from ", ct_col)
+}
 
 keep_rows <- if ("use_channel" %in% colnames(rowData(spe))) rowData(spe)$use_channel else rep(TRUE, nrow(spe))
 expr      <- as.matrix(assay(spe, "counts")[keep_rows, , drop = FALSE])   # markers x cells
@@ -142,7 +160,7 @@ rownames(samples) <- samples$fm_id
 
 # Cellular communities from 05.1
 samples$community <- NA_character_
-comm_file <- file.path(params$output, "tables/05.1_BM_cellularcomm", params$community_variant,
+comm_file <- file.path(params$output, paste0("tables/05.1_BM_cellularcomm", params$out_suffix), params$community_variant,
                        "across_timepoints", paste0("communities_BM_", params$community_variant, ".csv"))
 if (nzchar(params$community_variant)) {
   if (file.exists(comm_file)) {

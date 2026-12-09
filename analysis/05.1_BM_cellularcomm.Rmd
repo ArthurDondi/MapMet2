@@ -15,6 +15,11 @@ params:
   # cells, metacluster level) or "immune_metacluster" (immune cells,
   # metacluster level)
   cluster_on: "all"
+  # Cell-type column used (and suffix of the output folders): "celltype" with
+  # "" = the annotation; "celltype_tumor_transfer" with "_tumor_transfer" = the
+  # 04 variant with the transferred MapMetSC tumor types
+  celltype_col: "celltype"
+  out_suffix: ""
   # Number of communities cut from the sample dendrogram, or "auto" (the largest
   # k whose communities are all bootstrap-stable, see "Number of communities")
   n_communities: "auto"
@@ -35,7 +40,7 @@ params:
 #                        together (cellular communities; no control BM)
 #   within_timepoint/  - each BM sample type clustered on its own (control BM included)
 variant  <- params$cluster_on
-plot_dir <- file.path(params$output, "plots/05.1_BM_cellularcomm", variant)
+plot_dir <- file.path(params$output, paste0("plots/05.1_BM_cellularcomm", params$out_suffix), variant)
 ACROSS   <- "across_timepoints"
 WITHIN   <- "within_timepoint"
 for (sd in c(ACROSS, WITHIN)) dir.create(file.path(plot_dir, sd), recursive = TRUE, showWarnings = FALSE)
@@ -84,6 +89,8 @@ Adapted from MapMetSC's `05.1_PT_DE_cellularcomm.Rmd`, which clusters diagnostic
 
 Plots are written to `plots/05.1_BM_cellularcomm/<variant>/across_timepoints/` or `.../within_timepoint/`, CSV tables to the same folders under `tables/`.
 
+`r if (params$celltype_col != "celltype") paste0("**Cell-type variant:** this report uses the cell types of ", params$celltype_col, " (see 04, \"Variant: tumor cell types from the label transfer\") instead of the annotation; its outputs are in plots/05.1_BM_cellularcomm", params$out_suffix, "/ and tables/05.1_BM_cellularcomm", params$out_suffix, "/.") else ""`
+
 The combined figures stack the sample dendrogram, the composition used for the clustering, the BM sample type (timepoint), the community, the patient-level genetic / clinical tracks, the age at diagnosis and the tumor / immune heterogeneity (Shannon entropy), and the tumor, immune and metacluster compositions (clustered on immune or T-cell types, the all-cell-type composition replaces the immune one, so every variant has the same panels); a second version (within each timepoint) groups the samples by BM sample type, control BM included, and orders them by clustering within each group.
 
 ## Load libraries
@@ -113,6 +120,17 @@ for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_cod
 col_celltype    <- metadata(spe)$color_vectors$col_celltype_ordered
 col_metacluster <- metadata(spe)$color_vectors$col_metacluster
 ct_levels       <- levels(spe$celltype_ordered)
+# Cell types: the annotation, or a variant column of 04 (params$celltype_col)
+ct_col <- params$celltype_col
+if (!ct_col %in% colnames(colData(spe)))
+  stop("Column '", ct_col, "' not in spe_04_phenotyping.rds: re-run 04 with the variant enabled ",
+       "(e.g. tumor_transfer_variant = TRUE for celltype_tumor_transfer).")
+if (ct_col != "celltype") {
+  spe$celltype <- as.character(colData(spe)[[ct_col]])
+  col_celltype <- metadata(spe)$color_vectors[[paste0("col_", ct_col)]]
+  ct_levels    <- levels(colData(spe)[[ct_col]])
+  message("Cell types from ", ct_col)
+}
 
 cells <- as.data.frame(colData(spe))[, c("fm_id", "sample_id", "patient_id", "timepoint", "celltype", "metacluster",
                                          "MYCN_amp", "X1p_loss", "progression", "age_diag")]
@@ -325,8 +343,7 @@ samples$community <- factor(unname(comm_rank_by_size[as.character(cutree(hc, k =
 comm_samples <- samples[!is.na(samples$community), ]   # patient samples
 clustered_samples <- rownames(clr_df)[hc$order]
 community_levels  <- levels(samples$community)
-community_palette <- setNames(viridisLite::viridis(max(8, length(community_levels)))[seq_along(community_levels)],
-                              community_levels)
+community_palette <- setNames(rep_len(COL_COMMUNITY, length(community_levels)), community_levels)
 
 knitr::kable(as.data.frame.matrix(table(community = comm_samples$community, timepoint = droplevels(comm_samples$timepoint))),
              caption = "Samples per community and BM sample type")
@@ -338,7 +355,7 @@ We save each sample's community with its metadata for the downstream analyses (0
 out_tab <- samples[clustered_samples, ]
 out_tab$cluster_on <- params$cluster_on
 write.csv(out_tab, file.path(table_dir, ACROSS, paste0("communities_BM_", variant, ".csv")), row.names = FALSE)
-saveRDS(out_tab, file.path(params$output, paste0("communities_BM_", variant, ".rds")))
+saveRDS(out_tab, file.path(params$output, paste0("communities_BM_", variant, params$out_suffix, ".rds")))
 ```
 
 ## Dendrogram
