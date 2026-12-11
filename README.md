@@ -24,7 +24,7 @@ analyses the diagnostic primary tumors; both build on data processed with
 
 | step | script | output |
 |------|--------|--------|
-| 1 | `analysis/01_read_data.Rmd` — read the BM images and metadata; patient cohort overview (also a twice-wider version with the patient IDs, `cohort_overview_with_IDs.pdf`) | `spe_01_read_data.rds` |
+| 1 | `analysis/01_read_data.Rmd` — read the BM images and metadata; patient cohort overview (also a larger version with the patient IDs under the columns and the sample IDs, e.g. `11-136`, in the BM-sample tiles: `cohort_overview_with_IDs.pdf`) | `spe_01_read_data.rds` |
 | 2 | `analysis/02_QC_1.Rmd` — exclude cells lost between IF and IMC | `spe_02_QC_1.rds` |
 | 3 | `analysis/03_QC_2.Rmd` — exclude segmentation artifacts | `spe_03_QC_2.rds` |
 | 4 | `analysis/04_phenotyping.Rmd` — UMAP, phenograph clustering (k = 15 / 30 / 45 / 60), label transfer from MapMetSC, two-pass cluster annotation; the granulocyte metacluster split into myeloblast / myelocyte / band cell / neutrophil on nuclear roundness (raw `solidity` ≥ 0.97 / 0.93–0.97 / 0.83–0.93 / < 0.83, as MapMetSC; solidity histograms with the thresholds, also per BM sample type next to all other cells to spot a timepoint effect); annotation vs transferred labels heatmaps; cell counts per cell type and sample (table and heatmaps) | `spe_04_phenotyping.rds`, `tables/04_phenotyping/celltype_counts_per_sample.csv`, `granulocyte_maturity_states.csv`, `tumor_cells_per_sample.csv`, figures |

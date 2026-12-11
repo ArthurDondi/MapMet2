@@ -377,23 +377,44 @@ p_cohort
 save_plot(p_cohort, "cohort_overview.pdf", width = max(9, 2.5 + 0.075 * nrow(cohort)), height = 3.2)
 ```
 
-The same overview with the patient IDs under the columns, twice as wide (`cohort_overview_with_IDs.pdf`; `cohort_overview.pdf` above is unchanged).
+The same overview with the IDs (`cohort_overview_with_IDs.pdf`; `cohort_overview.pdf` above is unchanged): the patient ID (`Patient_ID`) under each column and, written in each BM sample tile, the ID(s) of that patient's sample(s) at that timepoint (`Sample_ID`, e.g. `11-136`, as in the image names; several samples are joined with " / "). The figure is sized so the text stays readable: about 0.2 in per patient and BM sample tracks tall enough for the longest sample ID.
 
-```{r cohort-overview-ids, fig.width=18, fig.height=4}
+```{r cohort-overview-ids, fig.width=24, fig.height=9}
+# Sample ID(s) per patient and timepoint
+sid <- bm_meta %>%
+  filter(timepoint %in% tp_cols) %>%
+  distinct(patient_id, timepoint, Sample_ID) %>%
+  group_by(patient_id, timepoint) %>%
+  summarise(sid = paste(sort(unique(as.character(Sample_ID))), collapse = " / "), .groups = "drop") %>%
+  filter(patient_id %in% levels(cohort$patient_id)) %>%
+  mutate(patient_id = factor(patient_id, levels = levels(cohort$patient_id)))
+
+id_pt <- 8                                    # font size (pt) of the sample and patient IDs
+# BM sample tracks with the sample ID(s) written vertically in each tile
+p_avail_ids <- lapply(tp_cols, function(tp)
+  tile_track(tp, COL_AVAIL, c("yes", "no"), "BM sample", paste0("BM (", tp, ")")) +
+    geom_text(data = sid[sid$timepoint == tp, ], aes(x = patient_id, y = 1, label = sid),
+              inherit.aes = FALSE, angle = 90, size = id_pt / .pt))
 # patient IDs under the last track
 p_prog_ids <- p_prog +
-  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7),
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = id_pt),
         plot.margin = margin(0, 2, 2, 2))
 
-p_cohort_ids <- wrap_plots(c(list(p_age), p_avail, list(p_sex, p_mycn, p_1p, p_prog_ids)), ncol = 1) +
-  plot_layout(heights = c(2, rep(0.5, length(p_avail) + 4)), guides = "collect") &
+# sizes in inches: ~0.2 in per patient column; BM tracks as tall as the longest
+# sample ID (~0.6 x font size per character) plus a margin
+char_in  <- 0.6 * id_pt / 72
+bm_h     <- max(0.5, char_in * max(nchar(sid$sid), 0) + 0.2)
+pid_h    <- char_in * max(nchar(as.character(cohort$patient_id))) + 0.15
+heights  <- c(1.6, rep(bm_h, length(p_avail_ids)), rep(0.3, 4))
+p_cohort_ids <- wrap_plots(c(list(p_age), p_avail_ids, list(p_sex, p_mycn, p_1p, p_prog_ids)), ncol = 1) +
+  plot_layout(heights = heights, guides = "collect") &
   theme(legend.direction = "vertical", legend.box = "vertical",
         legend.justification = "top")
 
 p_cohort_ids
 
 save_plot(p_cohort_ids, "cohort_overview_with_IDs.pdf",
-          width = 2 * max(9, 2.5 + 0.075 * nrow(cohort)), height = 4)
+          width = max(12, 3.5 + 0.2 * nrow(cohort)), height = sum(heights) + pid_h + 0.6)
 ```
 
 ## Save object
