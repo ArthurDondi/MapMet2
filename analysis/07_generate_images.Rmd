@@ -449,6 +449,7 @@ roi_tab  <- sort(table(as.character(spe$sample_id[in_cl])), decreasing = TRUE)
 if (!length(roi_tab)) stop("No cell of cluster ", params$inv_cluster, " in ", params$inv_timepoint, " samples.")
 roi_n    <- table(as.character(spe$sample_id))[names(roi_tab)]
 knitr::kable(head(data.frame(ROI = names(roi_tab), fm_id = spe$fm_id[match(names(roi_tab), spe$sample_id)],
+                             patient_id = spe$patient_id[match(names(roi_tab), spe$sample_id)],
                              cells_in_cluster = as.integer(roi_tab), cells_in_ROI = as.integer(roi_n),
                              pct = round(100 * as.integer(roi_tab) / as.integer(roi_n), 1)), 10),
              caption = paste0("ROIs of ", params$inv_timepoint, " samples with the most cells of cluster ", params$inv_cluster))
@@ -535,7 +536,7 @@ save_plot(p_collage, file.path(inv_dir, paste0(inv_roi, "_cluster_", params$inv_
 
 ## Cell-type investigation
 
-`r params$ct_inv_n_cells` random cells of the cell type **`r params$ct_inv_celltype`** (drawn from all samples) are shown one image per cell: every channel of the image is a grayscale tile (`r 2 * params$ct_inv_halfwidth + 1` x `r 2 * params$ct_inv_halfwidth + 1` px around the cell centroid, same orientation as the images above), black = 0 and white = the channel's 99.9th percentile in that cell's whole ROI, so a tile shows how bright the cell is compared with the rest of its ROI. The red outline marks the cell's segmentation mask; the title gives the ROI, sample, BM sample type and the cell's ObjectNumber. Output: `plots/07_generate_images/celltype_<cell type>/`, one PNG per cell.
+`r params$ct_inv_n_cells` random cells of the cell type **`r params$ct_inv_celltype`** (drawn from all samples) are shown one image per cell: every channel of the image is a grayscale tile (`r 2 * params$ct_inv_halfwidth + 1` x `r 2 * params$ct_inv_halfwidth + 1` px around the cell centroid, same orientation as the images above), black = 0 and white = the channel's 99.9th percentile in that cell's whole ROI, so a tile shows how bright the cell is compared with the rest of its ROI. The red outline marks the cell's segmentation mask; the title gives the ROI, sample, patient, BM sample type and the cell's ObjectNumber. Output: `plots/07_generate_images/celltype_<cell type>/`, one PNG per cell.
 
 ```{r celltype-investigation, eval = nzchar(params$ct_inv_celltype), fig.width = 10, fig.height = 8}
 ct_name  <- params$ct_inv_celltype
@@ -548,7 +549,7 @@ if (!length(ct_cells)) {
   ct_sel <- if (length(ct_cells) > params$ct_inv_n_cells) sample(ct_cells, params$ct_inv_n_cells) else ct_cells
   ct_sel <- ct_sel[order(as.character(spe$sample_id[ct_sel]), spe$ObjectNumber[ct_sel])]
   sel_tab <- data.frame(cell = seq_along(ct_sel), ROI = as.character(spe$sample_id[ct_sel]),
-                        fm_id = spe$fm_id[ct_sel], timepoint = spe$timepoint[ct_sel],
+                        fm_id = spe$fm_id[ct_sel], patient_id = spe$patient_id[ct_sel], timepoint = spe$timepoint[ct_sel],
                         ObjectNumber = spe$ObjectNumber[ct_sel])
   print(knitr::kable(sel_tab, row.names = FALSE,
                      caption = paste0(length(ct_sel), " random cells of ", ct_name, " (", length(ct_cells), " cells in total)")))
@@ -590,8 +591,8 @@ if (!length(ct_cells)) {
         scale_fill_identity() +
         facet_wrap(~ marker, ncol = params$ct_inv_ncol) +
         coord_equal(expand = FALSE) +
-        labs(title = paste0(ct_name, " - cell ", i, " of ", nrow(sel_tab), ": ", roi, " (", sel_tab$fm_id[i], ", ",
-                            sel_tab$timepoint[i], "), ObjectNumber ", obj),
+        labs(title = paste0(ct_name, " - cell ", i, " of ", nrow(sel_tab), ": ", roi, " (sample ", sel_tab$fm_id[i], ", patient ",
+                            sel_tab$patient_id[i], ", ", sel_tab$timepoint[i], "), ObjectNumber ", obj),
              subtitle = "grayscale: 0 to the channel's 99.9th percentile in the ROI; red: cell mask outline") +
         theme_void() +
         theme(strip.text = element_text(size = 7), panel.spacing = unit(1, "mm"),
@@ -619,6 +620,7 @@ if (!any(is_ct)) {
   roi_all <- table(as.character(spe$sample_id))
   roi_ct  <- sort(table(as.character(spe$sample_id[is_ct])), decreasing = TRUE)
   roi_df  <- data.frame(ROI = names(roi_ct), fm_id = spe$fm_id[match(names(roi_ct), spe$sample_id)],
+                        patient_id = spe$patient_id[match(names(roi_ct), spe$sample_id)],
                         timepoint = spe$timepoint[match(names(roi_ct), spe$sample_id)],
                         n_celltype = as.integer(roi_ct),
                         pct_of_celltype = round(100 * as.integer(roi_ct) / sum(is_ct), 1),
@@ -626,7 +628,8 @@ if (!any(is_ct)) {
                         pct_of_ROI = round(100 * as.integer(roi_ct) / as.integer(roi_all[names(roi_ct)]), 1))
   print(knitr::kable(head(roi_df, 10), row.names = FALSE,
                      caption = paste0("ROIs with the most ", ct_name, " cells (", sum(is_ct), " cells in ",
-                                      nrow(roi_df), " ROIs of ", length(unique(spe$fm_id[is_ct])), " samples)")))
+                                      nrow(roi_df), " ROIs of ", length(unique(spe$fm_id[is_ct])), " samples of ",
+                                      length(unique(spe$patient_id[is_ct])), " patients)")))
   out_dir <- file.path(plot_dir, ct_dir); dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   write.csv(roi_df, file.path(out_dir, paste0(date_prefix, "_ROIs_with_", ct_dir, ".csv")), row.names = FALSE)
 
@@ -673,10 +676,11 @@ if (!any(is_ct)) {
     gap <- 12; lab_h <- 34
     tot_w <- ncol_t * W + (ncol_t + 1) * gap
     header <- c(
-      paste0(ct_name, ": ROI ", top$ROI, " (sample ", top$fm_id, ", ", top$timepoint, "), ROI ", ri, " of ", nrow(roi_df)),
+      paste0(ct_name, ": ROI ", top$ROI, " (sample ", top$fm_id, ", patient ", top$patient_id, ", ", top$timepoint, "), ROI ", ri, " of ", nrow(roi_df)),
       paste0(top$n_celltype, " of the ", sum(is_ct), " ", ct_name, " cells (", top$pct_of_celltype, "%) are in this ROI; ",
              "they are ", top$n_celltype, " of its ", top$n_cells_ROI, " cells (", top$pct_of_ROI, "%). ",
-             ct_name, " cells are found in ", nrow(roi_df), " ROI(s) of ", length(unique(spe$fm_id[is_ct])), " sample(s)",
+             ct_name, " cells are found in ", nrow(roi_df), " ROI(s) of ", length(unique(spe$fm_id[is_ct])), " sample(s) of ",
+             length(unique(spe$patient_id[is_ct])), " patient(s)",
              "; this ROI ranks ", ri, " of ", nrow(roi_df), " by number of these cells."),
       "Grayscale: 0 to the channel's 99.9th percentile in this ROI. Red outline: the ROI's cells of this cell type.")
     # wrap the header to the figure width (about 13 px per character at 12 pt, 150 dpi)
