@@ -45,10 +45,7 @@ Within each BM sample type of the patients (DE, T1, T2, REL), how does the compo
 
 The composition is measured **among the non-tumor cells** (% of each cell type, or metacluster, among the cells that are not tumor). Among all cells, every non-tumor cell type would fall as the tumor fraction rises, by construction; among the non-tumor cells, a trend means the bone marrow itself changes with the infiltration.
 
-Two analyses, per BM sample type and per level (non-tumor cell types; non-tumor metaclusters):
-
-* **Spearman correlation** between the % tumor cells and the % of each cell type among the non-tumor cells (rank-based, so the log transformation and the many ties at 0% do not matter), Benjamini-Hochberg adjusted per BM sample type and level;
-* **diffcyt `testDA_voom`** (as 05.2) on the counts of the non-tumor cells with the infiltration as a **continuous covariate**, design `~ x` with x = log10(% tumor + `r params$pseudo_pct`), patient as `block_id` when a patient has several samples of that type. **logFC** is the log2 fold change in abundance (among the non-tumor cells) **per 10-fold increase of the % tumor cells**.
+Per BM sample type and level (non-tumor cell types; non-tumor metaclusters), the association is tested with **Spearman's correlation** between the % tumor cells and the % of each cluster among the non-tumor cells. It is rank-based, so the log axis, the many ties at 0% and the few highly infiltrated samples do not drive it (a linear model on the counts, such as diffcyt's `testDA_voom`, is pulled by these few samples and by the samples without any cell of a cluster). P-values are Benjamini-Hochberg adjusted (q) per BM sample type and level. Note that Spearman treats every sample as independent, also when a patient has several samples of the same type.
 
 Samples with fewer than `r params$min_cells` cells or `r params$min_cells_nontumor` non-tumor cells are left out; a BM sample type is tested only with at least `r params$min_samples` samples, `r params$min_samples_infiltrated` of them with tumor cells.
 
@@ -58,7 +55,6 @@ Samples with fewer than `r params$min_cells` cells or `r params$min_cells_nontum
 
 ```{r load-libraries}
 library(SingleCellExperiment)
-library(diffcyt)
 library(dplyr)
 library(tidyr)
 library(ggplot2)
@@ -77,11 +73,7 @@ col_celltype    <- metadata(spe)$color_vectors$col_celltype_ordered
 col_metacluster <- metadata(spe)$color_vectors$col_metacluster
 ct_levels       <- levels(spe$celltype_ordered)
 
-keep_rows <- if ("use_channel" %in% colnames(rowData(spe))) rowData(spe)$use_channel else rep(TRUE, nrow(spe))
-expr      <- as.matrix(assay(spe, "counts")[keep_rows, , drop = FALSE])   # markers x cells (diffcyt input)
-
 cells <- as.data.frame(colData(spe))[, c("fm_id", "patient_id", "timepoint", "celltype", "metacluster")]
-cells$idx      <- seq_len(nrow(cells))
 cells$celltype <- as.character(cells$celltype)
 cells$metacluster <- as.character(cells$metacluster)
 cells$tumor    <- !is.na(cells$metacluster) & norm_label(cells$metacluster) == "tumor"
@@ -231,71 +223,29 @@ for (lvl in names(comp)) {
 }
 ```
 
-## DA test with the infiltration as a continuous covariate
+### Overview
 
-```{r da-continuous}
-marker_info <- data.frame(channel_name = rownames(expr), marker_name = rownames(expr),
-                          marker_class = factor("type", levels = c("type", "state", "none")))
-run_da_cont <- function(tp, lvl) {
-  s <- samples[samples$timepoint == tp, ]
-  d <- cells[!cells$tumor & cells$fm_id %in% s$fm_id & !is.na(cells[[lvl]]), ]
-  d$cluster_id <- factor(d[[lvl]], levels = order_of(lvl, unique(d[[lvl]])))
-  experiment_info <- data.frame(sample_id = factor(s$fm_id, levels = s$fm_id), x = s$x,
-                                patient_id = factor(s$patient_id))
-  cells_by_sample <- split(d, factor(d$fm_id, levels = s$fm_id))
-  df_list <- lapply(cells_by_sample, function(z) as.data.frame(t(expr[, z$idx, drop = FALSE])))
-  d_se <- prepareData(df_list, experiment_info, marker_info)
-  rowData(d_se)$cluster_id <- factor(unlist(lapply(cells_by_sample, function(z) as.character(z$cluster_id)),
-                                            use.names = FALSE), levels = levels(d$cluster_id))
-  metadata(d_se)$cluster_codes <- data.frame(cluster_id = levels(d$cluster_id))
-  d_counts <- calcCounts(transformData(d_se))
-  design   <- model.matrix(~ x, data = experiment_info)   # continuous covariate
-  contrast <- createContrast(c(0, 1))                       # slope of x
-  blocked  <- any(duplicated(experiment_info$patient_id))
-  res_DA <- NULL
-  if (blocked)
-    res_DA <- tryCatch(testDA_voom(d_counts, design, contrast, block_id = experiment_info$patient_id,
-                                   min_cells = 3, min_samples = 1),
-                       error = function(e) { message("Patient block not estimable for ", tp, " / ", lvl,
-                                                     ": test without block"); NULL })
-  if (is.null(res_DA)) {
-    blocked <- FALSE
-    res_DA  <- testDA_voom(d_counts, design, contrast, min_cells = 3, min_samples = 1)
-  }
-  res <- data.frame(rowData(res_DA))
-  data.frame(level = lvl, timepoint = tp, n_samples = nrow(s), patient_block = blocked,
-             cluster_id = as.character(res$cluster_id), logFC = res$logFC, p_val = res$p_val, p_adj = res$p_adj)
-}
-da_cont <- do.call(rbind, lapply(names(levels_cfg), function(lvl)
-  do.call(rbind, lapply(tp_test, function(tp) run_da_cont(tp, lvl)))))
-write.csv(da_cont, file.path(table_dir, "DA_continuous_infiltration.csv"), row.names = FALSE)
-knitr::kable(da_cont[!is.na(da_cont$p_adj) & da_cont$p_adj < params$fdr, ], digits = 3, row.names = FALSE,
-             caption = paste0("Clusters whose abundance among the non-tumor cells changes with the infiltration (p_adj < ",
-                              params$fdr, ")"))
-```
+Every cluster (rows) in every BM sample type (columns), as in 05.2: colored by Spearman's rho, sized by -log10(q); black outline = q < `r params$fdr`.
 
-Overview (as in 05.2): every cluster (rows) in every BM sample type (columns), colored by logFC per 10-fold more tumor cells and sized by -log10 adjusted p-value; black outline = adjusted p < `r params$fdr`.
-
-```{r da-overview, fig.width = 7, fig.height = 9}
-for (lvl in names(levels_cfg)) {
-  d <- da_cont[da_cont$level == lvl & !is.na(da_cont$p_adj), ]
+```{r spearman-overview, fig.width = 7, fig.height = 9}
+for (lvl in names(comp)) {
+  d <- spearman[spearman$level == lvl & !is.na(spearman$p_adj), ]
   if (!nrow(d)) next
   d$cluster_id <- factor(d$cluster_id, levels = rev(order_of(lvl, unique(d$cluster_id))))
   d$timepoint  <- factor(d$timepoint, levels = tp_test)
   d$sig <- factor(ifelse(d$p_adj < params$fdr, "yes", "no"), levels = c("yes", "no"))
-  lim <- max(abs(d$logFC), na.rm = TRUE)
   p <- ggplot(d, aes(timepoint, cluster_id)) +
-    geom_point(aes(fill = logFC, size = pmin(-log10(p_adj), 10), colour = sig), shape = 21, stroke = 0.6) +
-    scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", limits = c(-lim, lim),
-                         name = "logFC per 10x\nmore tumor cells") +
+    geom_point(aes(fill = rho, size = pmin(-log10(p_adj), 4), colour = sig), shape = 21, stroke = 0.6) +
+    scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", limits = c(-1, 1),
+                         name = "Spearman rho") +
     scale_colour_manual(values = c(yes = "black", no = "grey80"), drop = FALSE,
-                        name = paste0("p_adj < ", params$fdr)) +
-    scale_size_continuous(range = c(1, 6), limits = c(0, 10), name = "-log10(p_adj)\n(capped at 10)") +
+                        name = paste0("q < ", params$fdr)) +
+    scale_size_continuous(range = c(1, 6), limits = c(0, 4), name = "-log10(q)\n(capped at 4)") +
     guides(colour = guide_legend(override.aes = list(size = 3, fill = "white"))) +
-    labs(x = NULL, y = NULL, title = paste0(lvl, "s of the non-tumor cells: abundance vs infiltration")) +
+    labs(x = NULL, y = NULL, title = paste0(lvl, "s of the non-tumor cells vs % tumor cells (Spearman)")) +
     theme_bw()
   print(p)
-  save_plot(p, paste0("DA_continuous_overview_", lvl, ".pdf"), width = 6.5,
+  save_plot(p, paste0("spearman_overview_", lvl, ".pdf"), width = 6.5,
             height = max(7, 2.5 + 0.25 * nlevels(d$cluster_id)))
 }
 ```
