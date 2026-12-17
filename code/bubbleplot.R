@@ -58,11 +58,25 @@ plot_cluster_bubble <- function(cluster_col, save_name,
                                 group_col       = NULL,
                                 group_colors    = NULL,
                                 ncells_break_at = "auto",
+                                ncells_scale    = c("break", "log"),
+                                ncells_max_above = 3,
                                 column_title    = "",
                                 plot_width      = 16,
                                 plot_height     = 14,
                                 barplot_height  = NULL) {
   annotation_level <- match.arg(annotation_level)
+  # One figure per scale of the cell-count barplots: "break" (linear axis, with
+  # an axis break when a few bars dominate) is saved as save_name, "log"
+  # (log10(count + 1) axis) as save_name with "_log" before ".pdf".
+  ncells_scale <- unique(match.arg(ncells_scale, c("break", "log"), several.ok = TRUE))
+  if (length(ncells_scale) > 1) {
+    args <- mget(names(formals(sys.function())), envir = environment())
+    for (sc in ncells_scale)
+      do.call(plot_cluster_bubble, utils::modifyList(args, list(
+        ncells_scale = sc,
+        save_name    = if (sc == "log") sub("(\\.pdf)?$", "_log.pdf", save_name) else save_name)))
+    return(invisible(structure(list(), class = "heatmap_drawn")))
+  }
 
   # Plot size: bar/dendrogram heights scale with plot_height (defaults reproduce
   # 4 cm bar / 1.5 cm dendrogram); barplot_height overrides.
@@ -165,20 +179,24 @@ plot_cluster_bubble <- function(cluster_col, save_name,
 
   # Barplot info helper (optional axis break)
   fs_axis   <- if (few_ticks) 10 else 12
-  fmt_count <- function(x) ifelse(x == 0, "0", ifelse(x >= 1000, paste0(signif(x / 1000, 3), "k"), as.character(x)))
+  fmt_count <- function(x) ifelse(x == 0, "0",
+                           ifelse(x >= 1e6, paste0(signif(x / 1e6, 3), "M"),
+                           ifelse(x >= 1000, paste0(signif(x / 1000, 3), "k"), as.character(x))))
   # largest "nice" number (1, 2, 2.5, 5 x 10^n) <= x
   nice_floor <- function(x) {
     if (!(x >= 1)) return(0)
     p <- 10^floor(log10(x)); m <- c(1, 2, 2.5, 5, 10)
     p * max(m[m <= x / p + 1e-9])
   }
-  # "auto" break, per barplot: only the tallest bar can go above the break,
-  # when it is more than twice the second tallest; the axis is then broken one
-  # cell above the second tallest bar. Otherwise no break.
+  # "auto" break, per barplot: the k tallest bars (k <= ncells_max_above) go
+  # above the break when the k-th is more than twice the (k+1)-th (the first
+  # such drop, smallest k); the axis is then broken one cell above the
+  # (k+1)-th bar. Otherwise no break.
   auto_break <- function(v) {
     s <- sort(v[v > 0], decreasing = TRUE)
-    if (length(s) < 2 || !(s[1] > 2 * s[2])) return(Inf)
-    s[2] + 1
+    for (k in seq_len(min(ncells_max_above, length(s) - 1)))
+      if (s[k] > 2 * s[k + 1]) return(s[k + 1] + 1)
+    Inf
   }
   # Height of the band above the break: one label height, so that the break
   # mark sits right under the max label and the tick below the break cannot
@@ -189,6 +207,25 @@ plot_cluster_bubble <- function(cluster_col, save_name,
   make_barplot_info <- function(v) {
     v_num   <- as.numeric(v)
     max_val <- max(v_num, na.rm = TRUE)
+
+    if (ncells_scale == "log") {
+      # y = log10(count + 1): 0 stays 0; a tick per decade (10, 100, 1k, ...),
+      # labelled every decade when there is room, else every 2nd / 3rd one
+      top_dec <- max(1, ceiling(log10(max_val + 1)))
+      decs    <- seq_len(top_dec)
+      lab_h   <- 1.2 * fs_axis / 72 * 2.54
+      every   <- max(1, ceiling(lab_h / (bar_h_cm / top_dec)))
+      labs    <- ifelse(decs %% every == 0 | decs == top_dec, fmt_count(10^decs), "")
+      # the top label keeps its room: drop a label right under it if too close
+      if (every > 1 && top_dec > 1 && (top_dec - 1) %% every == 0) labs[top_dec - 1] <- ""
+      return(list(
+        values      = log10(v_num + 1),
+        upper       = log10(10^top_dec + 1),
+        axis_param  = list(at = c(0, log10(10^decs + 1)), labels = c("0", labs),
+                           gp = gpar(fontsize = fs_axis)),
+        needs_break = FALSE
+      ))
+    }
     brk     <- if (identical(ncells_break_at, "auto")) auto_break(v_num) else as.numeric(ncells_break_at)
 
     if (max_val <= brk) {
@@ -205,21 +242,23 @@ plot_cluster_bubble <- function(cluster_col, save_name,
     }
 
     # Break case: above-break bars are drawn up to the top of the axis, in a
-    # band of top_frac of the barplot height; the top tick gives the max count.
-    # Below the break: 0 and one tick, the largest round number (1, 2, 2.5 or
-    # 5 x 10^n) not above the break.
+    # band of top_frac of the barplot height, each with its count written in
+    # that band. Below the break: 0 and one tick, the largest round number
+    # (1, 2, 2.5 or 5 x 10^n) not above 80% of the break, so that its label
+    # stays clear of the break mark.
     ylim_max    <- brk / (1 - top_frac)
     values_plot <- ifelse(v_num > brk, ylim_max, v_num)
-    at_below    <- unique(c(0, nice_floor(brk)))
+    at_below    <- unique(c(0, nice_floor(0.8 * brk)))
+    above       <- which(v_num > brk)
     list(
       values           = values_plot,
       upper            = ylim_max,
-      axis_param       = list(at = c(at_below, ylim_max),
-                              labels = c(fmt_count(at_below), fmt_count(signif(max_val, 3))),
+      axis_param       = list(at = at_below, labels = fmt_count(at_below),
                               gp = gpar(fontsize = fs_axis)),
       needs_break      = TRUE,
       break_y_npc      = brk / ylim_max,
-      above_break_orig = which(v_num > brk),
+      above_break_orig = above,
+      above_labels     = fmt_count(signif(v_num[above], 3)),
       n_total          = length(v_num)
     )
   }
@@ -451,6 +490,15 @@ plot_cluster_bubble <- function(cluster_col, save_name,
           default.units = "npc",
           gp = gpar(col = "black", lwd = 1.5)
         )
+
+        # the bar's count, on a white box in the band above the break
+        lab <- info$above_labels[match(orig_idx, info$above_break_orig)]
+        y_l <- (b_y + gap * 0.6 + 1) / 2
+        lgp <- gpar(fontsize = fs_axis - 1)
+        grid.rect(x = xc, y = y_l, width = grobWidth(textGrob(lab, gp = lgp)) + unit(1, "mm"),
+                  height = unit(1, "npc") * (1 - b_y - gap * 0.6) * 0.95,
+                  default.units = "npc", gp = gpar(fill = "white", col = NA))
+        grid.text(lab, x = xc, y = y_l, default.units = "npc", gp = lgp)
       }
 
       # zigzag break mark on the y-axis

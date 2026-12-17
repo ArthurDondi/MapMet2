@@ -36,7 +36,7 @@ analyses the diagnostic primary tumors; both build on data processed with
 | 7 | `analysis/07_generate_images.Rmd` — marker / cell-type / metacluster images of selected BM images; cluster investigation: the REL ROI with the most cells of k = 15 cluster 39 (before the GMM split, `inv_*` settings in `run_analysis.R`) and a collage of 10 of its cells × 6 markers; 10 random cells of a chosen cell type (`ct_inv_*`, default PDL1+ neuroblast-like Tu), one image per cell with every channel in grayscale, and every ROI with cells of that type, whole (every channel in grayscale, those cells outlined in red, counts in the header) | figures |
 
 Shared colors and the timepoint labels are defined once in
-`analysis/00_MapMet_color_code.R`; the bubble-plot helper is `code/bubbleplot.R`.
+`analysis/00_MapMet_color_code.R`; the bubble-plot helper is `code/bubbleplot.R` (each bubble plot is saved twice: `<name>.pdf` with linear cell-count barplots, where up to 3 dominant bars go above an axis break with their counts written on them, and `<name>_log.pdf` with log10(count + 1) barplots).
 Every UMAP plot shows the same random subset of at most `umap_max_cells` cells
 (default 50,000, set in `run_analysis.R`); the UMAP embedding itself is
 computed on all cells, once, and then reused from `R_intermediary/umap_BM.rds`. The number of communities per
