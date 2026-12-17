@@ -112,7 +112,7 @@ library(cluster)
 We load the phenotyped single-cell data from [chapter 4](04_phenotyping.html) and keep one row per cell with its sample (`fm_id`) and the sample- and patient-level metadata.
 
 ```{r read-data}
-spe <- readRDS(file.path(params$output, "spe_04_phenotyping.rds"))
+spe <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 
 for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_code.R", "../analysis/00_MapMet_color_code.R"))
   if (file.exists(mapmet_cc_path)) { source(mapmet_cc_path); break }
@@ -355,7 +355,9 @@ We save each sample's community with its metadata for the downstream analyses (0
 out_tab <- samples[clustered_samples, ]
 out_tab$cluster_on <- params$cluster_on
 write.csv(out_tab, file.path(table_dir, ACROSS, paste0("communities_BM_", variant, ".csv")), row.names = FALSE)
-saveRDS(out_tab, file.path(params$output, paste0("communities_BM_", variant, params$out_suffix, ".rds")))
+comm_rds_dir <- file.path(params$output, "rds", "communities")
+dir.create(comm_rds_dir, showWarnings = FALSE, recursive = TRUE)
+saveRDS(out_tab, file.path(comm_rds_dir, paste0("communities_BM_", variant, params$out_suffix, ".rds")))
 ```
 
 ## Dendrogram

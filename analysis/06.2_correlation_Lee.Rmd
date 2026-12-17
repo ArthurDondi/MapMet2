@@ -82,7 +82,7 @@ First, we load the processed and phenotyped single-cell data from [chapter 4](#p
 
 ```{r read-data}
 # IMC data (drop tumor + "other", keep the TME cells)
-protein <- readRDS(file.path(params$output,"spe_04_phenotyping.rds"))
+protein <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 protein <- protein[rowData(protein)$use_channel,]
 protein <- protein[,protein$metacluster!="tumor" & protein$metacluster!="other"]
 
@@ -201,7 +201,7 @@ We will plot the predicted celltypes in a UMAP.
 
 ```{r predicted-umap}
 #save predicted labels in separate slot
-protein <- readRDS(file.path(params$output,"spe_04_phenotyping.rds"))
+protein <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 protein$celltype_predicted <- "tumor"
 protein[,protein$metacluster=="other"]$celltype_predicted <- "other"
 protein[,rownames(predicted_labels)]$celltype_predicted <- predicted_labels$labels

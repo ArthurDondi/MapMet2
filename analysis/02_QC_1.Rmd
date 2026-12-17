@@ -104,7 +104,7 @@ We will first read the spatial experiment object (SPE) generated in the [read da
 ```{r read-steinbock}
 
 path <- params$output
-spe <- readRDS(file.path(path,"spe_01_read_data.rds"))
+spe <- readRDS(file.path(path, "rds", "spe_01_read_data.rds"))
 ```
 
 ## Exclude lost cells
@@ -476,7 +476,8 @@ Finally, we save the SPE object with the lost cells removed.
 
 ```{r save-objects-read-data}
 
-saveRDS(spe, file.path(params$output, "spe_02_QC_1.rds"))
+dir.create(file.path(params$output, "rds"), showWarnings = FALSE, recursive = TRUE)
+saveRDS(spe, file.path(params$output, "rds", "spe_02_QC_1.rds"))
 ```
 
 ## Session Info

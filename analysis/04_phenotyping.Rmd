@@ -161,7 +161,7 @@ pct_heatmap <- function(d, title, subtitle = NULL, xlab = NULL, ylab = NULL,
 We will first read the data that passed the [second quality control step](#qc-2) and save the count data as a matrix. Low-quality markers (low SNR in a lot of samples) as well as all IF and nuclear IMC markers will be excluded for clustering. Moreover, mean intensity will be used to represent marker expression, to average out the signals arising from lateral spillover or artifacts. As explained in [the previous chapter](#qc2-save), we are using counts measured with respect to dilated masks in downstream analysis to capture membrane signal.
 
 ```{r read-data}
-spe <- readRDS(file.path(params$output,"spe_03_QC_2.rds"))
+spe <- readRDS(file.path(params$output, "rds", "spe_03_QC_2.rds"))
 
 # Counts matrix; keep mean-intensity channels (drop the mean-80 variants)
 intensity_mat <- assay(spe, "counts")
@@ -621,7 +621,7 @@ if (!nzchar(ref_path)) {
 } else if (!file.exists(ref_path)) {
   message("Reference not found: ", ref_path, " - label transfer skipped.")
 } else if (normalizePath(ref_path) ==
-           normalizePath(file.path(params$output, "spe_04_phenotyping.rds"), mustWork = FALSE)) {
+           normalizePath(file.path(params$output, "rds", "spe_04_phenotyping.rds"), mustWork = FALSE)) {
   stop("params$reference points at MapMet2's own spe_04_phenotyping.rds; ",
        "use MapMetSC's annotated object as reference.")
 } else {
@@ -960,7 +960,8 @@ if (nrow(annotation)) {
 ```{r annotation-pending, eval = exists("annotation_source") && is.na(annotation_source)}
 # No (complete) annotation yet: keep the clustered object for inspection, then
 # stop rendering here (run_analysis.R skips the downstream steps).
-saveRDS(spe, file.path(params$output, "spe_04_phenotyping_clusters.rds"))
+dir.create(file.path(params$output, "rds"), showWarnings = FALSE, recursive = TRUE)
+saveRDS(spe, file.path(params$output, "rds", "spe_04_phenotyping_clusters.rds"))
 first_tab <- readxl::excel_sheets(ann_file)[1]
 pending_text <- paste0(
   "*** Cluster annotation pending ***\n",
@@ -1487,7 +1488,8 @@ write.csv(tum[order(tum$timepoint, -tum$n), ], file.path(table_dir, "tumor_cells
 
 ```{r save-objects}
 
-saveRDS(spe, file.path(params$output, "spe_04_phenotyping.rds"))
+dir.create(file.path(params$output, "rds"), showWarnings = FALSE, recursive = TRUE)
+saveRDS(spe, file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 
 ```
 

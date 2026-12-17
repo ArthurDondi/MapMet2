@@ -64,7 +64,7 @@ library(ggplot2)
 ## Read data
 
 ```{r read-data}
-spe <- readRDS(file.path(params$output, "spe_04_phenotyping.rds"))
+spe <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 
 for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_code.R", "../analysis/00_MapMet_color_code.R"))
   if (file.exists(mapmet_cc_path)) { source(mapmet_cc_path); break }

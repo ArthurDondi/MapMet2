@@ -136,7 +136,7 @@ library(ggplot2)
 
 ## Load data and images
 ```{r load-data}
-spe <- readRDS(file.path(params$output, "spe_04_phenotyping.rds"))
+spe <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 
 # Images to render + optional crops; vector image_ids/crops win over single image_id/crop.
 image_ids <- if (!is.null(params$image_ids)) params$image_ids else params$image_id

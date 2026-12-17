@@ -423,7 +423,8 @@ Finally, the generated SPE object can be saved for further downstream processing
 
 ```{r save-objects-read-data}
 
-saveRDS(spe, file.path(params$output, "spe_01_read_data.rds"))
+dir.create(file.path(params$output, "rds"), showWarnings = FALSE, recursive = TRUE)
+saveRDS(spe, file.path(params$output, "rds", "spe_01_read_data.rds"))
 ```
 
 ## Session Info

@@ -101,7 +101,7 @@ library(patchwork)
 We load the phenotyped single-cell data from [chapter 4](04_phenotyping.html): the expression of the clustering channels (`use_channel`, as MapMetSC's DA input) and one row per cell with its sample (`fm_id`), patient, BM sample type and MYCN status.
 
 ```{r read-data}
-spe <- readRDS(file.path(params$output, "spe_04_phenotyping.rds"))
+spe <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 
 for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_code.R", "../analysis/00_MapMet_color_code.R"))
   if (file.exists(mapmet_cc_path)) { source(mapmet_cc_path); break }

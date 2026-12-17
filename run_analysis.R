@@ -32,7 +32,7 @@
 #   Setting MAPMET2_ANNOTATION_FALLBACK=transfer instead uses the cell types
 #   transferred from MapMetSC with SingleR (needs MAPMET2_REFERENCE).
 #
-# Rendered HTML is written to docs/; intermediate objects (spe_*.rds) and
+# Rendered HTML is written to docs/; intermediate objects (<output>/rds/spe_*.rds) and
 # figures to `output`.
 # ============================================================================
 
@@ -119,8 +119,8 @@ if (!start_from %in% steps)
 needs <- c("02" = "spe_01_read_data.rds", "03" = "spe_02_QC_1.rds", "04" = "spe_03_QC_2.rds",
            "05" = "spe_04_phenotyping.rds", "06" = "spe_04_phenotyping.rds",
            "07" = "spe_04_phenotyping.rds")
-if (start_from != "01" && !file.exists(file.path(output, needs[[start_from]])))
-  stop("start_from = ", start_from, " needs ", file.path(output, needs[[start_from]]),
+if (start_from != "01" && !file.exists(file.path(output, "rds", needs[[start_from]])))
+  stop("start_from = ", start_from, " needs ", file.path(output, "rds", needs[[start_from]]),
        " from an earlier run; start from an earlier step.")
 run_step <- function(step) match(step, steps) >= match(start_from, steps)
 if (start_from != "01")
@@ -134,7 +134,7 @@ if (run_step("01")) render_step("analysis/01_read_data.Rmd",   main_params)   # 
 if (run_step("02")) render_step("analysis/02_QC_1.Rmd",        qc1_params)    # lost cells (freezes kept_cells_BM.rds)
 if (run_step("03")) render_step("analysis/03_QC_2.Rmd",        main_params)   # segmentation artifacts
 
-spe04 <- file.path(output, "spe_04_phenotyping.rds")
+spe04 <- file.path(output, "rds", "spe_04_phenotyping.rds")
 if (run_step("04")) {
   pheno_start <- Sys.time()
   render_step("analysis/04_phenotyping.Rmd", pheno_params)  # clusters, label transfer, annotation
