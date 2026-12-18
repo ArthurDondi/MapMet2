@@ -16,7 +16,8 @@
 # analysis/expression_correlations_collaborators.Rmd (GD2 / Ki67 / CD34 / CXCR4
 # co-expression and tumor infiltration) inside the Apptainer image. It is not
 # part of run_analysis.R and needs <output>/spe_04_phenotyping.rds, i.e. the
-# pipeline must have run up to and including 04_phenotyping.
+# pipeline must have run up to and including 04_phenotyping. The primary-tumor
+# section (1c) also reads MapMetSC's annotated object (PT_SPE below).
 #
 # Submit from the MapMet2/ repo root:
 #   mkdir -p logs                       # once: SLURM needs the log dir to exist
@@ -44,6 +45,10 @@ INPUT="${MAPMET2_INPUT:-$DATA/Publication/20240811_Zenodo-Upload/MapMetIP_Proces
 # MapMet2's output folder: holds spe_04_phenotyping.rds; plots/ and tables/
 # expression_correlations/ are written here
 OUTPUT="${MAPMET2_OUTPUT:-$DATA/MapMet2/output}"
+# Primary tumors (section 1c): MapMetSC's annotated object (the same file as
+# MAPMET2_REFERENCE in run_mapmet2_slurm.sh); only its PT cells are used.
+# Set MAPMET2_PT_SPE="" to skip the PT section.
+PT_SPE="${MAPMET2_PT_SPE-${MAPMET2_REFERENCE:-$DATA/Publication/output/spe_04_phenotyping.rds}}"
 # Optional notebook parameter overrides (an R expression returning a list)
 EC_PARAMS="${MAPMET2_EC_PARAMS:-}"
 RMD="analysis/expression_correlations_collaborators.Rmd"
@@ -56,6 +61,7 @@ echo "cpus       : ${SLURM_CPUS_PER_TASK:-1}   mem(MB): ${SLURM_MEM_PER_NODE:-?}
 echo "sif        : $SIF"
 echo "input      : $INPUT"
 echo "output     : $OUTPUT"
+echo "PT object  : ${PT_SPE:-<none>}"
 echo "params     : ${EC_PARAMS:-<Rmd defaults>}"
 echo "started    : $(date)"
 echo "======================"
@@ -64,6 +70,9 @@ echo "======================"
 [[ -f "$SIF" ]]                                || { echo "ERROR: image not found: $SIF (build it with apptainer/build.sh)"; exit 1; }
 [[ -f "$SLURM_SUBMIT_DIR/$RMD" ]]              || { echo "ERROR: $RMD not found: submit from the MapMet2 repo root"; exit 1; }
 [[ -f "$OUTPUT/spe_04_phenotyping.rds" ]]      || { echo "ERROR: $OUTPUT/spe_04_phenotyping.rds not found: run the pipeline up to 04 first"; exit 1; }
+if [[ -n "$PT_SPE" && ! -f "$PT_SPE" ]]; then
+    echo "WARNING: PT object not found: $PT_SPE (the primary-tumor section 1c is skipped)"; PT_SPE=""
+fi
 [[ -d "$INPUT" ]]                              || echo "WARNING: input dir not found: $INPUT (the clinical infiltration can then only come from colData)"
 
 # Keep BLAS/OpenMP threads inside the SLURM allocation. APPTAINERENV_* forwards
@@ -73,8 +82,10 @@ export APPTAINERENV_OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export APPTAINERENV_MAPMET2_INPUT="$INPUT"
 export APPTAINERENV_MAPMET2_OUTPUT="$OUTPUT"
 export APPTAINERENV_MAPMET2_EC_PARAMS="$EC_PARAMS"
+export APPTAINERENV_MAPMET2_PT_SPE="$PT_SPE"
 
 BINDS=(--bind "$DATA" --bind "$OUTPUT" --bind "$SLURM_SUBMIT_DIR")
+[[ -n "$PT_SPE" ]] && BINDS+=(--bind "$(dirname "$PT_SPE")")
 
 # --cleanenv: do NOT inherit the host shell env (see run_mapmet2_slurm.sh);
 # APPTAINERENV_* still pass through.

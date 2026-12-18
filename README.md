@@ -187,7 +187,9 @@ To skip the manual annotation, run with `MAPMET2_ANNOTATION_FALLBACK=transfer`
 
 `analysis/expression_correlations_collaborators.Rmd` is a stand-alone report
 (not run by `run_analysis.R`) on `spe_04_phenotyping.rds`: GD2 (IMC and IF) vs
-Ki67 at the cell level (all cells and tumor cells), GD2 vs CD34 across ROIs,
+Ki67 at the cell level (all cells and tumor cells), the same GD2 vs Ki67
+analysis in the diagnostic primary tumors (PT cells of MapMetSC's annotated
+object, compared with the BM tumor cells), GD2 vs CD34 across ROIs,
 the HSPC share (among non-tumor cells) and CD34 / GD2 expression vs IMC and
 clinical (`pct_tumor`) infiltration, and CD34 vs Ki67 / CXCR4 across ROIs,
 pooled and by BM sample type. Render it once step 4 has run:
@@ -204,7 +206,9 @@ mkdir -p logs
 sbatch run_expression_correlations_slurm.sh
 ```
 
-It reads `MAPMET2_INPUT` / `MAPMET2_OUTPUT` like the pipeline steps and writes
+It reads `MAPMET2_INPUT` / `MAPMET2_OUTPUT` like the pipeline steps, and the
+PT object from `MAPMET2_PT_SPE` (default: `MAPMET2_REFERENCE`, MapMetSC's
+annotated object; empty or missing skips the PT section). It writes
 figures to `<output>/plots/expression_correlations/` and tables (with
 `summary_all_tests.csv`) to `<output>/tables/expression_correlations/`.
 
