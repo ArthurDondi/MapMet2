@@ -60,6 +60,7 @@ plot_cluster_bubble <- function(cluster_col, save_name,
                                 ncells_break_at = "auto",
                                 ncells_scale    = c("break", "log"),
                                 ncells_max_above = 3,
+                                ncells_break_exclude = NULL,
                                 column_title    = "",
                                 plot_width      = 16,
                                 plot_height     = 14,
@@ -188,6 +189,17 @@ plot_cluster_bubble <- function(cluster_col, save_name,
     p <- 10^floor(log10(x)); m <- c(1, 2, 2.5, 5, 10)
     p * max(m[m <= x / p + 1e-9])
   }
+  # Metaclusters left out of the break: with ncells_break_exclude (metacluster
+  # names, e.g. "granulocytes"), each barplot is broken one cell above its
+  # tallest bar of the OTHER metaclusters, so that only bars of the excluded
+  # metaclusters can go above the break (none above: no break).
+  excluded_bar <- rep(FALSE, length(clusters))
+  if (length(ncells_break_exclude) && metacluster_col %in% names(colData(spe))) {
+    meta_of <- tapply(as.character(colData(spe)[[metacluster_col]]),
+                      factor(cluster_vec, levels = clusters),
+                      function(x) names(which.max(table(x))))
+    excluded_bar <- as.character(meta_of[clusters]) %in% ncells_break_exclude
+  }
   # "auto" break, per barplot: the k tallest bars (k <= ncells_max_above) go
   # above the break when the k-th is more than twice the (k+1)-th (the first
   # such drop, smallest k); the axis is then broken one cell above the
@@ -226,7 +238,9 @@ plot_cluster_bubble <- function(cluster_col, save_name,
         needs_break = FALSE
       ))
     }
-    brk     <- if (identical(ncells_break_at, "auto")) auto_break(v_num) else as.numeric(ncells_break_at)
+    brk     <- if (any(excluded_bar)) {
+      if (all(excluded_bar)) Inf else max(v_num[!excluded_bar], 0, na.rm = TRUE) + 1
+    } else if (identical(ncells_break_at, "auto")) auto_break(v_num) else as.numeric(ncells_break_at)
 
     if (max_val <= brk) {
       # tick step scales with the group size (small groups stay readable)

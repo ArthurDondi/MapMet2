@@ -1238,6 +1238,7 @@ plot_cluster_bubble(
   group_col = "timepoint",
   group_colors = col_timepoint,
   ncells_break_at = "auto",
+  ncells_break_exclude = "granulocytes",   # break just above the tallest non-granulocyte bar
   plot_width      = 13,
   plot_height     = 11.5
 )
@@ -1380,6 +1381,7 @@ plot_cluster_bubble(
   group_col = "timepoint",
   group_colors = col_timepoint,
   ncells_break_at = "auto",
+  ncells_break_exclude = "granulocytes",   # break just above the tallest non-granulocyte bar
   plot_width      = 13,
   plot_height     = 11.5
 )
