@@ -207,7 +207,11 @@ of MapMetSC's annotated object. Sections:
   compartment, then the level of the marker in the cell type by sample type;
   then an overview (across- and within-sample plots per section, with short
   data-driven texts).
-* **Conclusions** (data-driven).
+  Each section states what is expected; each comparison and technical check
+  ends with a short data-driven summary ("In short").
+* **Conclusions** (data-driven): per question, the differences of a marker
+  level between the BM sample types, effect sizes, the across-sample caveat,
+  limitations.
 
 Every comparison is analysed the same way, on all samples together and then
 per sample type (PT, BM control, DE, T1, T2, REL): **across samples** (one
@@ -215,7 +219,7 @@ value per sample: marker mean or cell-type share; Spearman) and **within
 samples** (per-sample Spearman rho of two markers, or rank-biserial r of a cell
 type vs the other cells of its compartment; Wilcoxon signed-rank test over
 samples); the level of a marker in a cell type is compared between the BM
-sample types (Kruskal-Wallis). Samples of the same patient and sample type are
+sample types (Kruskal-Wallis). The Methods give the reason for each test. Samples of the same patient and sample type are
 averaged (samples of the types in `sample_is_patient`, which have no patient
 identifier, count as one person each); q-values are Benjamini-Hochberg over all
 tests of the Results. Cell types are the annotated ones (labels set in the YAML
