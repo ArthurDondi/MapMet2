@@ -204,10 +204,23 @@ per sample type (PT, BM control, DE, T1, T2, REL): **across samples** (one
 value per sample: marker mean or cell-type share; Spearman) and **within
 samples** (per-sample Spearman rho of two markers, or rank-biserial r of a cell
 type vs the other cells of its compartment; Wilcoxon signed-rank test over
-samples, Kruskal-Wallis between sample types). Samples of the same patient and
-sample type are averaged; q-values are Benjamini-Hochberg over all tests. Cell
-types are the annotated ones (labels set in the YAML `params`), not marker
-thresholds.
+samples, Kruskal-Wallis between sample types). The within-sample estimate is
+also given **adjusted** for technical co-variation: cells ranked within each
+image, and the ranks of nuclear area (`area_column`) and DNA signal
+(`dna_channel`) partialled out (partial rank correlation; for a cell type, an
+ANCOVA-style adjustment before the rank-biserial r). Samples of the same
+patient and sample type are averaged (samples of the types in
+`sample_is_patient`, which have no patient identifier, count as one person
+each); q-values are Benjamini-Hochberg over all tests of the four questions.
+Cell types are the annotated ones (labels set in the YAML `params`), not
+marker thresholds.
+
+Besides the four questions, the report shows the marker profiles of the cell
+types (PT and pooled BM, GD2 IF included), a **technical check** (GD2 IMC vs
+GD2 IF; the study pairs against all pairs of IMC channels of the panel, minus
+`panel_exclude`, and against GD2 IF with each IMC channel, within and across
+samples; markers vs nuclear area and DNA), an overview of all tests and a
+data-driven conclusions section.
 
 Render it on SLURM once step 4 has run (shortq; same path defaults and
 overrides as `run_mapmet2_slurm.sh`; report parameters via `MAPMET2_EC_PARAMS`,
@@ -226,7 +239,9 @@ pipeline steps, and the PT object from `MAPMET2_PT_SPE` (default:
 `MAPMET2_REFERENCE`, MapMetSC's annotated object; empty or missing leaves the
 PT out). Figures go to `<output>/plots/expression_correlations/`, tables
 (`per_sample_values.csv`, `within_sample_correlations.csv`,
-`summary_all_tests.csv`) to `<output>/tables/expression_correlations/`.
+`summary_all_tests.csv`, `panel_pairs_within_samples.csv`,
+`panel_pairs_across_samples.csv`, `markers_vs_area_dna.csv`) to
+`<output>/tables/expression_correlations/`.
 
 ## Acknowledgements
 
