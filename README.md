@@ -186,7 +186,8 @@ To skip the manual annotation, run with `MAPMET2_ANNOTATION_FALLBACK=transfer`
 ### Exploratory notebook: marker co-expression and tumor infiltration
 
 `analysis/expression_correlations_collaborators.Rmd` is a stand-alone report
-(not run by `run_analysis.R`) on `spe_04_phenotyping.rds`: GD2 (IMC and IF) vs
+(not run by `run_analysis.R`) on `spe_04_phenotyping.rds` (read from
+`<output>/rds/`, or from `<output>/` for runs made before that folder): GD2 (IMC and IF) vs
 Ki67 at the cell level (all cells and tumor cells), the same GD2 vs Ki67
 analysis in the diagnostic primary tumors (PT cells of MapMetSC's annotated
 object, compared with the BM tumor cells), GD2 vs CD34 across ROIs,

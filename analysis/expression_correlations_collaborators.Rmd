@@ -65,7 +65,7 @@ knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
 
 # Aim
 
-Quick, exploratory notebook for the collaborators (not a pipeline step). Three questions on the BM IMC data of `spe_04_phenotyping.rds`:
+Quick, exploratory notebook for the collaborators (not a pipeline step). Three questions on the BM IMC data of `spe_04_phenotyping.rds` (in `<output>/rds/`, or `<output>/` for older runs):
 
 1. Is **GD2** expression correlated with **Ki67** expression across cells, in all cells and in tumor cells, with the IMC GD2 and the IF GD2? Does the same hold in the diagnostic **primary tumors** (PT, from MapMetSC), and does the GD2–Ki67 correlation of tumor cells differ between PT and BM? And are **GD2 and CD34** levels correlated across ROIs?
 2. Is the **CD34+ HSPC share** (among non-tumor cells), and are **CD34 and GD2 expression**, correlated with **tumor infiltration** (IMC tumor fraction and clinical infiltration)?
@@ -96,7 +96,11 @@ library(mclust)
 ```
 
 ```{r read-data}
-spe <- readRDS(file.path(params$output, "spe_04_phenotyping.rds"))
+# <output>/rds/ since the RDS files were moved there; <output>/ before that
+spe_file <- file.path(params$output, c("rds", "."), "spe_04_phenotyping.rds")
+spe_file <- spe_file[file.exists(spe_file)][1]
+if (is.na(spe_file)) stop("spe_04_phenotyping.rds not found in ", file.path(params$output, "rds"), " or ", params$output)
+spe <- readRDS(spe_file)
 
 for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_code.R", "../analysis/00_MapMet_color_code.R"))
   if (file.exists(mapmet_cc_path)) { source(mapmet_cc_path); break }

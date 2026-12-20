@@ -15,7 +15,8 @@
 # Render ONLY the exploratory notebook
 # analysis/expression_correlations_collaborators.Rmd (GD2 / Ki67 / CD34 / CXCR4
 # co-expression and tumor infiltration) inside the Apptainer image. It is not
-# part of run_analysis.R and needs <output>/spe_04_phenotyping.rds, i.e. the
+# part of run_analysis.R and needs <output>/rds/spe_04_phenotyping.rds (or
+# <output>/spe_04_phenotyping.rds from runs before the rds/ folder), i.e. the
 # pipeline must have run up to and including 04_phenotyping. The primary-tumor
 # section (1c) also reads MapMetSC's annotated object (PT_SPE below).
 #
@@ -42,7 +43,7 @@ SIF="${MAPMET2_SIF:-$SLURM_SUBMIT_DIR/mapmet2.sif}"
 DATA="${MAPMET2_DATA:-/nobackup/lab_taschner-mandl/arthurdondi/projects/mapmet}"
 # Input: only used to find Supplementary_Tables/ (clinical infiltration column)
 INPUT="${MAPMET2_INPUT:-$DATA/Publication/20240811_Zenodo-Upload/MapMetIP_ProcessedDataset}"
-# MapMet2's output folder: holds spe_04_phenotyping.rds; plots/ and tables/
+# MapMet2's output folder: holds rds/spe_04_phenotyping.rds; plots/ and tables/
 # expression_correlations/ are written here
 OUTPUT="${MAPMET2_OUTPUT:-$DATA/MapMet2/output}"
 # Primary tumors (section 1c): MapMetSC's annotated object (the same file as
@@ -69,7 +70,9 @@ echo "======================"
 # Sanity checks (fail early with a clear message rather than deep in R).
 [[ -f "$SIF" ]]                                || { echo "ERROR: image not found: $SIF (build it with apptainer/build.sh)"; exit 1; }
 [[ -f "$SLURM_SUBMIT_DIR/$RMD" ]]              || { echo "ERROR: $RMD not found: submit from the MapMet2 repo root"; exit 1; }
-[[ -f "$OUTPUT/spe_04_phenotyping.rds" ]]      || { echo "ERROR: $OUTPUT/spe_04_phenotyping.rds not found: run the pipeline up to 04 first"; exit 1; }
+# spe_04 is in <output>/rds/ (current layout) or <output>/ (older runs)
+[[ -f "$OUTPUT/rds/spe_04_phenotyping.rds" || -f "$OUTPUT/spe_04_phenotyping.rds" ]] \
+    || { echo "ERROR: spe_04_phenotyping.rds not found in $OUTPUT/rds/ or $OUTPUT/: run the pipeline up to 04 first"; exit 1; }
 if [[ -n "$PT_SPE" && ! -f "$PT_SPE" ]]; then
     echo "WARNING: PT object not found: $PT_SPE (the primary-tumor section 1c is skipped)"; PT_SPE=""
 fi
