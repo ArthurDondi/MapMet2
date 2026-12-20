@@ -19,9 +19,7 @@
 # It is not part of run_analysis.R and needs <output>/rds/spe_04_phenotyping.rds
 # (or <output>/spe_04_phenotyping.rds from runs before the rds/ folder), i.e.
 # the pipeline must have run up to and including 04_phenotyping. The primary
-# tumors are read from MapMetSC's annotated object (PT_SPE below). The example
-# images of GD2 (technical checks) are read from the processed images (img/ and
-# masks/ of INPUT below); without them, the report is made without examples.
+# tumors are read from MapMetSC's annotated object (PT_SPE below).
 #
 # Submit from the MapMet2/ repo root:
 #   mkdir -p logs                       # once: SLURM needs the log dir to exist
@@ -34,11 +32,6 @@
 # Report parameters (see the YAML header of the .Rmd) can be overridden with an
 # R list in MAPMET2_EC_PARAMS, e.g. a higher minimum of cells per sample:
 #   MAPMET2_EC_PARAMS='list(min_cells = 50)' sbatch run_expression_correlations_slurm.sh
-# or other example images (a seed for the random choice, or image ids):
-#   MAPMET2_EC_PARAMS='list(image_seed = 2)' sbatch run_expression_correlations_slurm.sh
-#   MAPMET2_EC_PARAMS='list(example_images = c(PT = "<image id>", BM_tumor = "<image id>", BM_no_tumor = "<image id>"))' \
-#     sbatch run_expression_correlations_slurm.sh
-# (the ids of the images shown are written to tables/expression_correlations/example_images.csv)
 
 set -euo pipefail
 
@@ -55,8 +48,6 @@ OUTPUT="${MAPMET2_OUTPUT:-$DATA/MapMet2/output}"
 # MAPMET2_REFERENCE in run_mapmet2_slurm.sh); only its PT cells are used.
 # Set MAPMET2_PT_SPE="" to leave the primary tumors out.
 PT_SPE="${MAPMET2_PT_SPE-${MAPMET2_REFERENCE:-$DATA/Publication/output/spe_04_phenotyping.rds}}"
-# Processed images (img/ and masks/, as in run_mapmet2_slurm.sh): example images of GD2
-INPUT="${MAPMET2_INPUT:-$DATA/Publication/20240811_Zenodo-Upload/MapMetIP_ProcessedDataset}"
 # Optional report parameter overrides (an R expression returning a list)
 EC_PARAMS="${MAPMET2_EC_PARAMS:-}"
 RMD="analysis/expression_correlations_collaborators.Rmd"
@@ -70,7 +61,6 @@ echo "cpus       : ${SLURM_CPUS_PER_TASK:-1}   mem(MB): ${SLURM_MEM_PER_NODE:-?}
 echo "sif        : $SIF"
 echo "output     : $OUTPUT"
 echo "PT object  : ${PT_SPE:-<none>}"
-echo "images     : $INPUT"
 echo "params     : ${EC_PARAMS:-<Rmd defaults>}"
 echo "started    : $(date)"
 echo "======================"
@@ -84,8 +74,6 @@ echo "======================"
 if [[ -n "$PT_SPE" && ! -f "$PT_SPE" ]]; then
     echo "WARNING: PT object not found: $PT_SPE (the report is made without primary tumors)"; PT_SPE=""
 fi
-[[ -d "$INPUT/img" && -d "$INPUT/masks" ]] \
-    || echo "WARNING: no img/ and masks/ in $INPUT (the report is made without example images)"
 
 # Keep BLAS/OpenMP threads inside the SLURM allocation. APPTAINERENV_* forwards
 # env vars into the container (and, unlike --env, allows commas in the value).
@@ -94,13 +82,11 @@ export APPTAINERENV_OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export APPTAINERENV_MAPMET2_OUTPUT="$OUTPUT"
 export APPTAINERENV_MAPMET2_EC_PARAMS="$EC_PARAMS"
 export APPTAINERENV_MAPMET2_PT_SPE="$PT_SPE"
-export APPTAINERENV_MAPMET2_INPUT="$INPUT"
 export APPTAINERENV_MAPMET2_EC_RMD="$RMD"
 export APPTAINERENV_MAPMET2_EC_REPORT="$REPORT"
 
 BINDS=(--bind "$DATA" --bind "$OUTPUT" --bind "$SLURM_SUBMIT_DIR")
 [[ -n "$PT_SPE" ]] && BINDS+=(--bind "$(dirname "$PT_SPE")")
-[[ -d "$INPUT" ]] && BINDS+=(--bind "$INPUT")
 
 # --cleanenv: do NOT inherit the host shell env (see run_mapmet2_slurm.sh);
 # APPTAINERENV_* still pass through.
