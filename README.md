@@ -183,34 +183,49 @@ tested route.
 To skip the manual annotation, run with `MAPMET2_ANNOTATION_FALLBACK=transfer`
 (requires `MAPMET2_REFERENCE`): the transferred MapMetSC cell types are then used.
 
-### Exploratory notebook: marker co-expression and tumor infiltration
+### Report: GD2, Ki67, CD34 and CXCR4 in primary tumors and bone marrow
 
 `analysis/expression_correlations_collaborators.Rmd` is a stand-alone report
-(not run by `run_analysis.R`) on `spe_04_phenotyping.rds` (read from
-`<output>/rds/`, or from `<output>/` for runs made before that folder): GD2 (IMC and IF) vs
-Ki67 at the cell level (all cells and tumor cells), the same GD2 vs Ki67
-analysis in the diagnostic primary tumors (PT cells of MapMetSC's annotated
-object, compared with the BM tumor cells), GD2 vs CD34 across ROIs,
-the HSPC share (among non-tumor cells) and CD34 / GD2 expression vs IMC and
-clinical (`pct_tumor`) infiltration, and CD34 vs Ki67 / CXCR4 across ROIs,
-pooled and by BM sample type. Render it once step 4 has run:
+(not run by `run_analysis.R`, no MapMet-specific wording, code folded) on the
+BM cells of `spe_04_phenotyping.rds` (read from `<output>/rds/`, or from
+`<output>/` for runs made before that folder) and the primary-tumor (PT) cells
+of MapMetSC's annotated object:
 
-```bash
-Rscript -e 'rmarkdown::render("analysis/expression_correlations_collaborators.Rmd", output_dir = "docs")'
-```
+1. two markers: GD2 vs Ki67, GD2 vs CD34 (IMC GD2, and IF GD2 as the
+   Gd155 → Gd156 spillover control), CD34 vs Ki67, CD34 vs CXCR4; all cells
+   and tumor cells;
+2. GD2neg Tu (PT `GD2neg Tu`, BM `GD2low Tu`) vs CD34, Ki67 and CXCR4;
+3. Ki67+ Tu (PT) vs GD2, CD34 and CXCR4;
+4. HSPCs (BM, share of the non-tumor cells) vs tumor infiltration (IMC share of
+   tumor cells), GD2, Ki67 and CXCR4.
 
-or on SLURM (shortq; same path defaults and overrides as `run_mapmet2_slurm.sh`;
-notebook parameters via `MAPMET2_EC_PARAMS`, see the script header):
+Every comparison is analysed the same way, on all samples together and then
+per sample type (PT, BM control, DE, T1, T2, REL): **across samples** (one
+value per sample: marker mean or cell-type share; Spearman) and **within
+samples** (per-sample Spearman rho of two markers, or rank-biserial r of a cell
+type vs the other cells of its compartment; Wilcoxon signed-rank test over
+samples, Kruskal-Wallis between sample types). Samples of the same patient and
+sample type are averaged; q-values are Benjamini-Hochberg over all tests. Cell
+types are the annotated ones (labels set in the YAML `params`), not marker
+thresholds.
+
+Render it on SLURM once step 4 has run (shortq; same path defaults and
+overrides as `run_mapmet2_slurm.sh`; report parameters via `MAPMET2_EC_PARAMS`,
+see the script header):
 
 ```bash
 mkdir -p logs
 sbatch run_expression_correlations_slurm.sh
 ```
 
-It reads `MAPMET2_INPUT` / `MAPMET2_OUTPUT` like the pipeline steps, and the
-PT object from `MAPMET2_PT_SPE` (default: `MAPMET2_REFERENCE`, MapMetSC's
-annotated object; empty or missing skips the PT section). It writes
-figures to `<output>/plots/expression_correlations/` and tables (with
+The script knits a copy of the Rmd outside `analysis/` as a plain
+`html_document`, so that the workflowr settings of `analysis/_site.yml`
+(output format, site navbar) do not apply, and writes
+`docs/GD2_Ki67_CD34_CXCR4_report.html`. It reads `MAPMET2_OUTPUT` like the
+pipeline steps, and the PT object from `MAPMET2_PT_SPE` (default:
+`MAPMET2_REFERENCE`, MapMetSC's annotated object; empty or missing leaves the
+PT out). Figures go to `<output>/plots/expression_correlations/`, tables
+(`per_sample_values.csv`, `within_sample_correlations.csv`,
 `summary_all_tests.csv`) to `<output>/tables/expression_correlations/`.
 
 ## Acknowledgements
