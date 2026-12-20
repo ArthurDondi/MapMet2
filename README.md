@@ -189,38 +189,49 @@ To skip the manual annotation, run with `MAPMET2_ANNOTATION_FALLBACK=transfer`
 (not run by `run_analysis.R`, no MapMet-specific wording, code folded) on the
 BM cells of `spe_04_phenotyping.rds` (read from `<output>/rds/`, or from
 `<output>/` for runs made before that folder) and the primary-tumor (PT) cells
-of MapMetSC's annotated object:
+of MapMetSC's annotated object. Sections:
 
-1. two markers: GD2 vs Ki67, GD2 vs CD34 (IMC GD2, and IF GD2 as the
-   Gd155 → Gd156 spillover control), CD34 vs Ki67, CD34 vs CXCR4; all cells
-   and tumor cells;
-2. GD2neg Tu (PT `GD2neg Tu`, BM `GD2low Tu`) vs CD34, Ki67 and CXCR4;
-3. Ki67+ Tu (PT) vs GD2, CD34 and CXCR4;
-4. HSPCs (BM, share of the non-tumor cells) vs tumor infiltration (IMC share of
-   tumor cells), GD2, Ki67 and CXCR4.
+* **Samples and data**: overview table, GD2neg Tu (PT `GD2neg Tu`, BM
+  `GD2low Tu`) in PT and BM, signal distribution of each marker (PT and pooled
+  BM, tumor and non-tumor cells, GD2 IF included), methods.
+* **Technical checks**: GD2 IMC vs GD2 IF (example images, by cell type, and the
+  same analysis as the results), the across-sample correlation of all pairs of
+  IMC channels of the panel (minus `panel_exclude`) as a reference for the study
+  pairs, and markers vs nuclear area and DNA.
+* **Results**: *marker–marker* (GD2 vs Ki67, GD2 (IMC) and GD2 (IF) vs CD34,
+  CD34 vs Ki67, CD34 vs CXCR4; all cells and tumor cells), *cell
+  type–infiltration* (shares of GD2neg Tu, Ki67+ Tu and HSPCs vs the share of
+  tumor cells) and *cell type–marker* (GD2neg Tu vs CD34, Ki67, CXCR4; Ki67+ Tu
+  (PT) vs GD2, CD34, CXCR4; HSPCs (BM) vs GD2, Ki67, CXCR4), each in two views:
+  compared with the other cells of its compartment, and the marker within the
+  cell type only (vs the share of the type, and by sample type); then an
+  overview (across- and within-sample plots per section, with short data-driven
+  texts).
+* **Conclusions** (data-driven).
 
 Every comparison is analysed the same way, on all samples together and then
 per sample type (PT, BM control, DE, T1, T2, REL): **across samples** (one
 value per sample: marker mean or cell-type share; Spearman) and **within
 samples** (per-sample Spearman rho of two markers, or rank-biserial r of a cell
 type vs the other cells of its compartment; Wilcoxon signed-rank test over
-samples, Kruskal-Wallis between sample types). The within-sample estimate is
-also given **adjusted** for technical co-variation: cells ranked within each
-image, and the ranks of nuclear area (`area_column`) and DNA signal
-(`dna_channel`) partialled out (partial rank correlation; for a cell type, an
-ANCOVA-style adjustment before the rank-biserial r). Samples of the same
-patient and sample type are averaged (samples of the types in
-`sample_is_patient`, which have no patient identifier, count as one person
-each); q-values are Benjamini-Hochberg over all tests of the four questions.
-Cell types are the annotated ones (labels set in the YAML `params`), not
-marker thresholds.
+samples); the level of a marker within a cell type is compared between the BM
+sample types (Kruskal-Wallis). Samples of the same patient and sample type are
+averaged (samples of the types in `sample_is_patient`, which have no patient
+identifier, count as one person each); q-values are Benjamini-Hochberg over all
+tests of the Results. Cell types are the annotated ones (labels set in the YAML
+`params`), not marker thresholds. An adjustment of the within-sample estimates
+for nuclear area (`area_column`) and DNA (`dna_channel`) is only summarised in
+the technical checks (`within_sample_adjustment.csv`).
 
-Besides the four questions, the report shows the marker profiles of the cell
-types (PT and pooled BM, GD2 IF included), a **technical check** (GD2 IMC vs
-GD2 IF; the study pairs against all pairs of IMC channels of the panel, minus
-`panel_exclude`, and against GD2 IF with each IMC channel, within and across
-samples; markers vs nuclear area and DNA), an overview of all tests and a
-data-driven conclusions section.
+The **example images** show GD2 by IMC and by IF side by side, with the
+annotated cells, for one random PT image, one BM image with tumor cells and one
+BM image without (preferably control), from the steinbock images and masks
+(`img/`, `masks/`) of `input` (`MAPMET2_INPUT`, as for the pipeline). The image
+channels are taken in the order of the `_mean` rows of each object and checked
+against the cell values (if they do not match, the matching channels are
+looked up). `image_seed` changes the random choice; `example_images` sets the
+image ids (`c(PT = , BM_tumor = , BM_no_tumor = )`); the ids shown are written
+to `example_images.csv`. Without the images, the report is made without them.
 
 Render it on SLURM once step 4 has run (shortq; same path defaults and
 overrides as `run_mapmet2_slurm.sh`; report parameters via `MAPMET2_EC_PARAMS`,
@@ -234,14 +245,15 @@ sbatch run_expression_correlations_slurm.sh
 The script knits a copy of the Rmd outside `analysis/` as a plain
 `html_document`, so that the workflowr settings of `analysis/_site.yml`
 (output format, site navbar) do not apply, and writes
-`docs/GD2_Ki67_CD34_CXCR4_report.html`. It reads `MAPMET2_OUTPUT` like the
+`docs/GD2_Ki67_CD34_CXCR4_report.html`. It reads `MAPMET2_OUTPUT` and `MAPMET2_INPUT` like the
 pipeline steps, and the PT object from `MAPMET2_PT_SPE` (default:
 `MAPMET2_REFERENCE`, MapMetSC's annotated object; empty or missing leaves the
 PT out). Figures go to `<output>/plots/expression_correlations/`, tables
 (`per_sample_values.csv`, `within_sample_correlations.csv`,
-`summary_all_tests.csv`, `panel_pairs_within_samples.csv`,
-`panel_pairs_across_samples.csv`, `markers_vs_area_dna.csv`) to
-`<output>/tables/expression_correlations/`.
+`summary_all_tests.csv`, `within_sample_adjustment.csv`,
+`panel_pairs_within_samples.csv`, `panel_pairs_across_samples.csv`,
+`markers_vs_area_dna.csv`, `GD2_IMC_IF_by_celltype.csv`,
+`example_images.csv`) to `<output>/tables/expression_correlations/`.
 
 ## Acknowledgements
 

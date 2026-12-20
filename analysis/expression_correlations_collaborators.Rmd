@@ -16,13 +16,20 @@ params:
   output: !r Sys.getenv("MAPMET2_OUTPUT", "/mnt/data/output_mapmet2")
   # Annotated object holding the primary-tumor cells (tissue "PT"); "" skips them.
   pt_spe: !r Sys.getenv("MAPMET2_PT_SPE", Sys.getenv("MAPMET2_REFERENCE", ""))
+  # Processed images (img/ and masks/ in steinbock format, e.g. MapMetIP's
+  # processed dataset) for the example images of GD2; not found: no images.
+  input: !r Sys.getenv("MAPMET2_INPUT", "/mnt/data/input_all")
+  # Example images: NULL picks them at random (seed image_seed) among the images
+  # found in input; or give image ids:
+  # c(PT = "<image id>", BM_tumor = "<image id>", BM_no_tumor = "<image id>").
+  example_images: !r NULL
+  image_seed: 1
   # Marker channels (panel names; the "_mean" suffix is added when matching).
   channels: !r c(GD2 = "GD2_Gd155", GD2_IF = "IF2_GD2", CD34 = "CD34_Gd156",
                  Ki67 = "Ki-67_Tm169", CXCR4 = "CXCR4_Tb159")
   # Assay of the per-cell means, the same for PT and BM.
   assay: "counts"
-  # Covariates of the adjusted within-sample estimates: nuclear area (colData
-  # column) and DNA channel.
+  # Technical check: nuclear area (colData column) and DNA channel.
   area_column: "area"
   dna_channel: "DNA1_Ir193"
   # Panel-wide check: all per-cell means ("_mean" rows) except the channels
@@ -40,8 +47,8 @@ params:
   # Sample types without individual patient identifiers: each sample counts as one person.
   sample_is_patient: "control"
   # Minimum cells per sample in the analysed compartment; minimum cells of a
-  # cell type and of the other cells for a within-sample comparison; minimum
-  # samples for a test.
+  # cell type (and of the other cells) for a within-sample comparison or for the
+  # mean of a marker in that cell type; minimum samples for a test.
   min_cells: 30
   min_cells_group: 10
   min_samples: 5
@@ -49,7 +56,7 @@ params:
 
 ```{r setup, include = FALSE}
 knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
-                      dev = "png", dpi = 150, fig.width = 10, fig.height = 5)
+                      dev = "png", dpi = 110, fig.width = 10, fig.height = 5)
 options(knitr.duplicate.label = "allow")
 plot_dir  <- file.path(params$output, "plots", "expression_correlations")
 table_dir <- file.path(params$output, "tables", "expression_correlations")
@@ -96,10 +103,8 @@ POPS <- list(
   GD2neg = list(name = "GD2neg Tu", labels = params$gd2neg_labels, ref = "tumor",    tissues = c("PT", "BM")),
   Ki67Tu = list(name = "Ki67+ Tu",  labels = params$ki67tu_labels, ref = "tumor",    tissues = "PT"),
   HSPC   = list(name = "HSPCs",     labels = params$hspc_labels,   ref = "nontumor", tissues = "BM"))
-SECTION_NAME <- c(`0` = "Technical check", `1` = "1. Two markers", `2` = "2. GD2neg tumor cells",
-                  `3` = "3. Ki67+ tumor cells", `4` = "4. HSPCs")
-LEVELS    <- c("Across samples", "Within samples", "Within samples, adjusted")
-ADJ_LABEL <- "adjusted for image, nuclear area and DNA"
+# Sections: 0 technical check, 1 marker-marker, 2 cell type-infiltration, 3 cell type-marker
+LEVELS <- c("Across samples", "Within samples", "Between sample types")
 
 upper_first <- function(x) paste0(toupper(substr(x, 1, 1)), substring(x, 2))
 fmt_n     <- function(x) formatC(x, big.mark = ",", format = "d")
@@ -108,26 +113,33 @@ mean_na   <- function(v) if (all(is.na(v))) NA_real_ else mean(v, na.rm = TRUE)
 median_na <- function(v) if (all(is.na(v))) NA_real_ else median(v, na.rm = TRUE)
 fmt_p   <- function(p) ifelse(is.na(p), "", ifelse(p < 0.001, formatC(p, format = "e", digits = 1),
                                                   as.character(signif(p, 2))))
-fmt_est <- function(e) ifelse(is.na(e), "", formatC(e, format = "f", digits = 2))
+fmt_est <- function(e) ifelse(is.na(e), "", formatC(round(e, 2) + 0, format = "f", digits = 2))   # + 0: no "-0.00"
+num     <- function(e) ifelse(is.finite(e), sub("^-", "&minus;", fmt_est(e)), "n.a.")
 html_table <- function(tab, col.names = names(tab), align = c("l", rep("r", ncol(tab) - 1)), head = NULL) {
-  tab[] <- lapply(tab, function(v) ifelse(is.na(v), "", as.character(v)))
+  tab[] <- lapply(tab, function(v) sub("^-(?=[0-9.])", "&minus;", ifelse(is.na(v), "", as.character(v)), perl = TRUE))
   html <- knitr::kable(tab, format = "html", escape = FALSE, col.names = col.names, align = align, row.names = FALSE,
                        table.attr = 'class="table table-condensed" style="width:auto"')
   if (!is.null(head)) html <- sub("<thead>", paste0("<thead>\n<tr>", head, "</tr>"), as.character(html), fixed = TRUE)
   paste0(as.character(html), "\n\n")
 }
+# Text of asis chunks is collected with say() and printed at once (one paragraph per "\n\n")
+buf <- character(0)
+say   <- function(..., sep = "") buf <<- c(buf, paste(..., sep = sep))
+flush_say <- function() { cat(paste(buf, collapse = "")); buf <<- character(0) }
 ```
 
 ```{r plot-helpers}
 save_plot <- function(p, filename, width, height)
   ggsave(file.path(plot_dir, paste0(date_prefix, "_", filename)), p, width = width, height = height,
          dpi = 300, bg = "white", limitsize = FALSE)
-emit_plot <- function(p, w, h, name) {
+# opts: further chunk options, e.g. a JPEG device for photographs
+emit_plot <- function(p, w, h, name, opts = "") {
   save_plot(p, paste0(name, ".png"), w, h)
   env <- new.env(); env$p <- p
-  cat(knitr::knit_child(text = c(sprintf("```{r fig-%s, echo = FALSE, fig.width = %.2f, fig.height = %.2f}",
-                                         gsub("[^A-Za-z0-9]", "-", name), w, h), "print(p)", "```"),
+  cat(knitr::knit_child(text = c(sprintf("```{r fig-%s, echo = FALSE, fig.width = %.2f, fig.height = %.2f%s}",
+                                         gsub("[^A-Za-z0-9]", "-", name), w, h, opts), "print(p)", "```"),
                         envir = env, quiet = TRUE), sep = "\n")
+  cat("\n\n")
 }
 theme_report <- theme_classic(base_size = 10) +
   theme(plot.title = element_text(face = "bold", size = 10.5), strip.background = element_blank(),
@@ -138,12 +150,11 @@ if (packageVersion("ggplot2") < "3.5.0") theme_report <- theme_report + theme(le
 
 # Questions
 
-Four markers measured by imaging mass cytometry (IMC) in neuroblastoma: **GD2** (tumor marker and target of anti-GD2 immunotherapy), **Ki67** (proliferation), **CD34** (hematopoietic stem and progenitor cells, HSPCs) and **CXCR4** (chemokine receptor that keeps cells in the bone marrow).
+Four markers measured by imaging mass cytometry (IMC) in neuroblastoma primary tumors (PT) and bone marrow (BM): **GD2** (tumor marker, target of anti-GD2 immunotherapy), **Ki67** (proliferation), **CD34** (hematopoietic stem and progenitor cells, HSPCs) and **CXCR4** (chemokine receptor that keeps cells in the bone marrow).
 
-1. **Two markers.** Are GD2 and Ki67, GD2 and CD34, CD34 and Ki67, and CD34 and CXCR4 expressed together?
-2. **GD2-negative tumor cells** (primary tumors and bone marrow). Do they differ from the other tumor cells in CD34, Ki67 and CXCR4?
-3. **Ki67+ tumor cells** (primary tumors). Do proliferating tumor cells differ from the other tumor cells in GD2, CD34 and CXCR4?
-4. **HSPCs** (bone marrow). Is the share of HSPCs related to tumor infiltration, GD2, Ki67 and CXCR4?
+* **Marker&ndash;marker:** are GD2 and Ki67, GD2 and CD34, CD34 and Ki67, and CD34 and CXCR4 expressed together?
+* **Cell type&ndash;infiltration:** do the shares of GD2-negative tumor cells (GD2neg Tu), proliferating tumor cells (Ki67+ Tu) and HSPCs follow the tumor infiltration?
+* **Cell type&ndash;marker:** do these cell types differ from the other cells in GD2, CD34, Ki67 and CXCR4, and how much of these markers do they express?
 
 ```{r read-data}
 resolve_channel <- function(name, rn) {
@@ -175,8 +186,7 @@ image_ranks <- function(M, img) {
 resid_on <- function(R, Z) qr.resid(qr(cbind(1, Z)), R)
 
 # Panel-wide statistics of one object, per sample and compartment (all cells,
-# tumor cells): Spearman rho of every pair of channels (unadjusted, ranked within
-# images, and adjusted for image, nuclear area and DNA), the channel means, and
+# tumor cells): Spearman rho of every pair of channels, the channel means, and
 # Spearman rho of each channel with nuclear area and DNA
 panel_stats <- function(obj, a, d, ch) {
   rn  <- rownames(obj)
@@ -186,8 +196,7 @@ panel_stats <- function(obj, a, d, ch) {
   nm  <- sub("_mean$", "", chs)
   for (m in names(ch)) nm[chs == ch[[m]]] <- m        # the study markers under their short names
   X <- t(as.matrix(assay(obj, a)[chs, , drop = FALSE])); colnames(X) <- nm
-  p <- ncol(X)
-  ut <- which(upper.tri(diag(p)), arr.ind = TRUE)
+  ut <- which(upper.tri(diag(ncol(X))), arr.ind = TRUE)
   pairs <- data.frame(ch1 = nm[ut[, 1]], ch2 = nm[ut[, 2]])
   cov_ok <- is.finite(d$area) & is.finite(d$DNA)
   comp <- list(all = rep(TRUE, nrow(d)), tumor = d$is_tumor)
@@ -198,24 +207,17 @@ panel_stats <- function(obj, a, d, ch) {
     if (length(i) < params$min_cells) next
     key <- paste(s, ck); Xi <- X[i, , drop = FALSE]
     means[[key]] <- data.frame(sample = s, cells = ck, channel = nm, mean = colMeans(Xi))
-    r_raw <- suppressWarnings(cor(Xi, method = "spearman"))
-    r_img <- r_adj <- matrix(NA_real_, p, p)
+    within[[key]] <- data.frame(sample = s, cells = ck, pairs, rho = suppressWarnings(cor(Xi, method = "spearman"))[ut])
     if (all(cov_ok[i])) {
-      C <- cbind(area = d$area[i], DNA = d$DNA[i])
-      R <- image_ranks(cbind(Xi, C), d$roi[i])
-      r_img <- suppressWarnings(cor(R[, 1:p]))
-      r_adj <- suppressWarnings(cor(resid_on(R[, 1:p], R[, p + 1:2])))
-      rc <- suppressWarnings(cor(Xi, C, method = "spearman"))
+      rc <- suppressWarnings(cor(Xi, cbind(d$area[i], d$DNA[i]), method = "spearman"))
       covcor[[key]] <- data.frame(sample = s, cells = ck, channel = nm, area = rc[, 1], DNA = rc[, 2])
     }
-    within[[key]] <- data.frame(sample = s, cells = ck, pairs,
-                                rho = r_raw[ut], rho_img = r_img[ut], rho_adj = r_adj[ut])
   }
   list(within = bind_rows(within), means = bind_rows(means), covcor = bind_rows(covcor),
        channels = nm, samples = distinct(d, tissue, group, unit, sample))
 }
 
-label_info <- list(); panel <- list()
+label_info <- list(); panel <- list(); img_info <- list()
 extract_cells <- function(obj, tissue) {
   cd <- colData(obj); rn <- rownames(obj); n <- ncol(obj)
   ch <- vapply(params$channels, resolve_channel, character(1), rn = rn)
@@ -227,10 +229,14 @@ extract_cells <- function(obj, tissue) {
   group   <- if (tissue == "PT") rep("PT", n) else as.character(cd$timepoint)
   patient <- if ("patient_id" %in% colnames(cd)) as.character(cd$patient_id) else rep(NA_character_, n)
   sample  <- paste(tissue, cd$fm_id)
+  object  <- if ("ObjectNumber" %in% colnames(cd)) as.integer(cd$ObjectNumber) else
+             if (!is.null(colnames(obj))) suppressWarnings(as.integer(sub(".*_", "", colnames(obj)))) else NA_integer_
   d <- data.frame(tissue    = tissue,
                   fm_id     = as.character(cd$fm_id),
                   sample    = sample,
                   roi       = paste(tissue, cd$sample_id),
+                  image_id  = as.character(cd$sample_id),
+                  object    = object,
                   patient   = patient,
                   group     = group,
                   unit      = unit_of(group, patient, sample),
@@ -253,6 +259,8 @@ extract_cells <- function(obj, tissue) {
           paste(intersect(POPS[[p]]$labels, unique(as.character(cd[[col]]))), collapse = ", "))
   }
   panel[[tissue]] <<- panel_stats(obj, a, d, ch)
+  # image channels follow the panel order of the "_mean" rows
+  img_info[[tissue]] <<- list(channels = rn[grepl("_mean$", rn)], gd2 = unname(ch["GD2"]), gd2_if = unname(ch["GD2_IF"]))
   d
 }
 
@@ -286,171 +294,11 @@ pop_tissues <- function(p) label_info$tissue[label_info$pop == p & !is.na(label_
 has_adj <- any(is.finite(cells$area) & is.finite(cells$DNA))
 ```
 
-# Samples and data
-
-```{r data-overview}
-tissue_of <- function(g) ifelse(g == "PT", "PT", "BM")
-pt_tp <- if (any(cells$tissue == "PT")) table(distinct(cells[cells$tissue == "PT", ], sample, timepoint)$timepoint) else NULL
-if (!is.null(pt_tp))
-  GROUP_DESC["PT"] <- if (identical(names(pt_tp), "DE")) "primary tumor at diagnosis" else
-    paste0("primary tumor (", paste(names(pt_tp), pt_tp, sep = ": ", collapse = ", "), ")")
-own_id <- is.na(cells$patient) | cells$patient == "" | cells$group %in% params$sample_is_patient
-ov_tab <- cells %>% mutate(person = ifelse(own_id, sample, patient)) %>% group_by(group) %>%
-  summarise(Patients = n_distinct(person), Samples = n_distinct(sample), Images = n_distinct(roi), Cells = n(),
-            Tumor = sum(is_tumor), GD2neg = sum(GD2neg), Ki67Tu = sum(Ki67Tu), HSPC = sum(HSPC),
-            .groups = "drop")
-for (v in c("Patients", "Samples", "Images", "Cells", "Tumor")) ov_tab[[v]] <- fmt_n(ov_tab[[v]])
-for (p in names(POPS))
-  ov_tab[[p]] <- ifelse(tissue_of(ov_tab$group) %in% pop_tissues(p), fmt_n(ov_tab[[p]]), "&ndash;")
-ov_tab <- ov_tab %>% mutate(Description = GROUP_DESC[as.character(group)],
-                            group = GROUP_NAME[as.character(group)]) %>%
-  select(group, Description, everything())
-knitr::kable(ov_tab, align = c("l", "l", rep("r", ncol(ov_tab) - 2)),
-             col.names = c("Sample type", "Description", "Patients", "Samples", "Images", "Cells",
-                           "Tumor cells", POPS$GD2neg$name, POPS$Ki67Tu$name, POPS$HSPC$name))
-```
-
-```{r label-text, include = FALSE}
-pop_text <- function(p) {
-  li <- label_info[label_info$pop == p & !is.na(label_info$column), ]
-  if (!nrow(li)) return(paste0("no cell annotated as ", paste(POPS[[p]]$labels, collapse = " or ")))
-  paste(paste0("&ldquo;", li$labels, "&rdquo; (", li$tissue, ")"), collapse = ", ")
-}
-bm_transfer <- any(label_info$tissue == "BM" & label_info$column %in% "celltype_tumor_transfer")
-own_groups <- intersect(params$sample_is_patient, groups)
-```
-
-`r if (length(own_groups)) paste0("*", paste(GROUP_NAME[own_groups], collapse = ", "), " samples have no individual patient identifier: each sample is counted as one person.*") else ""`
-
-**Samples.** Primary tumors (PT) are tissue sections; bone-marrow (BM) samples are cytospins of BM aspirates. Images are the regions of a slide that were measured.
-
-**Cell types.** Cells were assigned to cell types by unsupervised clustering of their marker profiles and manual annotation of the clusters, separately for PT and BM. *Tumor cells* are all cells of the tumor cell types; *non-tumor cells* are all other cells. The cell types studied here are annotated as: GD2neg Tu: `r pop_text("GD2neg")`; Ki67+ Tu: `r pop_text("Ki67Tu")`; HSPCs: `r pop_text("HSPC")`.`r if (bm_transfer) " In BM, the tumor subtypes were assigned by their similarity to the PT tumor subtypes." else ""`
-
-**Marker values.** Cells were outlined by their nucleus; for each cell, the value of a marker is its mean signal over the nucleus widened by one pixel, so that membrane markers (GD2, CD34, CXCR4) are captured in a thin rim around the nucleus. GD2 was measured twice on the same slide: by IMC and by immunofluorescence (IF). The images of each sample were normalized together: the signal was capped at the 99.5th percentile of the sample's pixels, the background was removed, and the values were scaled to the range 0–1 of that sample. As a result:
-
-* **within a sample**, all cells are on the same scale, so comparisons between cells of the same sample are reliable;
-* **between samples**, the same value does not mean the same amount of protein, because each sample is scaled to its own brightest signal. In a sample with few positive cells, the scaling stretches weak or background signal. Marker *levels* compared between samples, and between PT (tissue sections) and BM (cytospins), are therefore approximate. Shares of cell types are not affected.
-
-**GD2 and CD34 in IMC.** GD2 and CD34 are measured in neighboring IMC channels (Gd155 and Gd156). Spillover between channels was compensated ([Chevrier et al. 2018](https://doi.org/10.1016/j.cels.2018.02.010)), but leftover GD2 signal in the CD34 channel would appear as a positive GD2–CD34 correlation within the same cells. GD2 measured by IF has no such spillover and is the control for this comparison. Elsewhere, GD2 is the IMC measurement.
-
-## Marker profiles {.tabset}
-
-### By cell type
-
-The five markers in the cell types of PT and of BM (all BM sample types together). **Color**: the typical value of the marker in a cell type (median over its cells with signal, on a log scale), scaled per marker from the lowest (0) to the highest (1) cell type of the tissue. **Size**: the share of cells with signal, i.e. above the lowest 20% of the non-zero values of the marker in the tissue. The cell types studied in this report are in bold; the number of cells is given in brackets.
-
-```{r profiles-celltype, results = "asis"}
-prof_markers <- intersect(c("GD2", "GD2_IF", "CD34", "Ki67", "CXCR4"), markers)
-studied <- unique(unlist(lapply(POPS, `[[`, "labels")))
-profile_plot <- function(t) {
-  dt <- cells[cells$tissue == t & !is.na(cells$celltype) & cells$celltype != "", ]
-  n_ct <- table(dt$celltype)
-  dt <- dt[dt$celltype %in% names(n_ct)[n_ct >= params$min_cells], ]
-  if (!nrow(dt)) return(NULL)
-  tum <- tapply(dt$is_tumor, dt$celltype, mean) >= 0.5
-  pd <- bind_rows(lapply(prof_markers, function(m) {
-    v <- dt[[m]]; pos <- v[is.finite(v) & v > 0]
-    if (length(pos) < 10) return(NULL)
-    thr <- quantile(pos, 0.2)
-    agg <- data.frame(celltype = dt$celltype, v = v) %>% group_by(celltype) %>%
-      summarise(level = { s <- v[is.finite(v) & v > 0]; if (length(s)) median(log1p(s)) else 0 },
-                pct = 100 * mean(is.finite(v) & v > thr), .groups = "drop")
-    rng <- range(agg$level)
-    agg$level <- if (diff(rng) > 0) (agg$level - rng[1]) / diff(rng) else 0
-    mutate(agg, marker = m)
-  }))
-  if (!nrow(pd)) return(NULL)
-  lab <- setNames(paste0(names(n_ct), " (", fmt_n(as.integer(n_ct)), ")"), names(n_ct))
-  pd$ct <- lab[pd$celltype]
-  is_studied <- setNames(names(lab) %in% studied, lab)
-  pd$ct <- factor(pd$ct, levels = sort(unique(pd$ct)))
-  pd$compartment <- factor(ifelse(tum[pd$celltype], "Tumor cells", "Non-tumor cells"),
-                           levels = c("Tumor cells", "Non-tumor cells"))
-  pd$marker <- factor(pd$marker, levels = rev(prof_markers), labels = MARKER_LABEL[rev(prof_markers)])
-  bold_labels <- function(x) do.call(expression, lapply(x, function(s)
-    if (isTRUE(is_studied[s])) bquote(bold(.(s))) else s))
-  ggplot(pd, aes(ct, marker)) +
-    geom_point(aes(size = pct, colour = level)) +
-    scale_colour_viridis_c(name = "Relative level", limits = c(0, 1), breaks = c(0, 0.5, 1)) +
-    scale_size_area(name = "% of cells\nwith signal", max_size = 6.5, limits = c(0, 100), breaks = c(10, 50, 100)) +
-    scale_x_discrete(labels = bold_labels) +
-    facet_grid(. ~ compartment, scales = "free_x", space = "free_x") +
-    labs(x = NULL, y = NULL, title = paste0(TISSUE_NAME[[t]], if (t == "BM") " (all sample types)" else "")) +
-    theme_report + theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
-                         panel.grid.major = element_line(colour = "grey93"), strip.text = element_text(face = "bold"))
-}
-pp <- Filter(Negate(is.null), lapply(intersect(c("PT", "BM"), unique(cells$tissue)), profile_plot))
-if (length(pp)) {
-  n_cols <- max(vapply(pp, function(p) nlevels(p$data$ct), 1L))
-  emit_plot(wrap_plots(pp, ncol = 1) + plot_layout(guides = "collect"),
-            max(8, 0.24 * n_cols + 3.5), 3.6 * length(pp), "marker_profiles_celltypes")
-}
-```
-
-### Signal distribution
-
-The values of each marker over the cells of PT and of BM (all BM sample types together), for tumor and non-tumor cells. The horizontal axis is logarithmic (values up to 0.0001 are in the first interval); the curves give the share of cells per interval of values. The share of cells with no signal at all (value 0) is given in each panel. Because each sample is scaled to its own range, the pooled values mix samples of different scales.
-
-```{r profiles-distribution, results = "asis"}
-dist_plot <- function() {
-  lo <- -4; bw <- 0.1; nb <- round(-lo / bw)
-  rows <- list(); zeros <- list()
-  for (m in prof_markers) for (t in intersect(c("PT", "BM"), unique(cells$tissue))) for (tu in c(TRUE, FALSE)) {
-    v <- cells[[m]][cells$tissue == t & cells$is_tumor == tu]
-    v <- v[is.finite(v)]
-    if (length(v) < params$min_cells) next
-    comp <- if (tu) "Tumor cells" else "Non-tumor cells"
-    b <- pmin(pmax(floor((log10(v[v > 0]) - lo) / bw), 0), nb - 1)
-    rows[[length(rows) + 1]] <- data.frame(marker = m, tissue = t, comp = comp, x = lo + bw * (seq_len(nb) - 0.5),
-                                           pct = 100 * tabulate(b + 1, nbins = nb) / length(v))
-    zeros[[length(zeros) + 1]] <- data.frame(marker = m, tissue = t, comp = comp, zero = 100 * mean(v == 0))
-  }
-  d <- bind_rows(rows); z <- bind_rows(zeros)
-  if (!nrow(d)) return(NULL)
-  zl <- z %>% group_by(marker, tissue) %>%
-    summarise(lab = paste0("value 0: ", paste0(tolower(sub(" cells", "", comp)), " ", fmt_pct(zero), collapse = ", ")),
-              .groups = "drop")
-  fac <- function(x) {
-    x$marker <- factor(x$marker, levels = prof_markers, labels = MARKER_LABEL[prof_markers])
-    x$tissue <- factor(x$tissue, levels = c("PT", "BM"), labels = c("Primary tumor", "Bone marrow (all sample types)"))
-    x
-  }
-  d <- fac(d); zl <- fac(zl)
-  d$comp <- factor(d$comp, levels = names(COMP_COL))
-  ggplot(d, aes(x, pct, colour = comp)) +
-    geom_line(linewidth = 0.7) +
-    geom_text(data = zl, aes(x = -4, y = Inf, label = lab), inherit.aes = FALSE,
-              hjust = 0, vjust = 1.4, size = 2.7, colour = "grey25") +
-    scale_x_continuous(breaks = -4:0, labels = c("\u2264 0.0001", "0.001", "0.01", "0.1", "1")) +
-    scale_y_continuous(expand = expansion(mult = c(0.02, 0.3))) +
-    scale_colour_manual(values = COMP_COL, name = NULL) +
-    facet_grid(marker ~ tissue, scales = "free_y") +
-    labs(x = "Value per cell (log scale)", y = "% of cells per interval") +
-    theme_report + theme(strip.text = element_text(face = "bold"), legend.position = "top",
-                         legend.justification = "left", panel.grid.major.x = element_line(colour = "grey93"))
-}
-p_dist <- dist_plot()
-if (!is.null(p_dist)) emit_plot(p_dist, 9, 1.55 * length(prof_markers) + 1, "marker_profiles_distribution")
-```
-
-## Statistics
-
-Every comparison is analysed in the same two ways:
-
-* **Across samples.** One value per sample: the mean of a marker over the cells of the sample, or the share of a cell type. The association is Spearman's correlation ρ between the samples. In the plots, each dot is one sample and the axes are logarithmic (0 is shown on a short linear stretch). The line is a straight-line fit on these axes with its 95% confidence band; it guides the eye, the test is Spearman's ρ. The panels show all samples together (left) and each sample type on its own (right; each with its own axis range, ρ, p and n in the panel titles).
-* **Within samples.** Inside each sample, a rank correlation over its cells: between two markers, Spearman's ρ; between a cell type and a marker, the rank-biserial correlation r, which compares the marker in the cells of that type with the other cells of the same compartment. r > 0 means higher in that cell type: r = 0.4 means that in 70% of the pairs made of one cell of that type and one other cell, the cell of that type has the higher value. The values of the samples are then tested against 0 (Wilcoxon signed-rank test), so that the samples, not the cells, are the units: treating cells as independent overstates the significance ([Zimmerman et al. 2021](https://doi.org/10.1038/s41467-021-21038-1)). This analysis does not depend on the per-sample scaling. In the plots, each dot is one sample.
-* **Within samples, adjusted.** The within-sample estimate again, after removing two sources of technical co-variation (see *Technical checks*): the cells are ranked within each image instead of within the whole sample, so that differences between the images of a sample (staining, section thickness) do not count; and the part of the values that follows the nuclear area and the DNA signal of the cells is removed (partial rank correlation; for a cell type, the marker is compared after adjustment for nuclear area and DNA). The adjusted estimate asks whether two markers go together in cells of the same image with the same size and DNA content. Cycling cells contain more DNA, so for Ki67 the adjustment also removes part of a real association: there, the adjusted estimate is conservative. In the plots, the unadjusted (white) and adjusted (grey) estimates are shown side by side.
-
-Each test is done on all samples together, then on each sample type. The pooled test can be driven by differences between sample types, for example between PT and BM, so read it together with the per-type results. Whether the within-sample correlations differ between sample types is tested with the Kruskal–Wallis test. A patient can contribute one sample to each sample type (e.g. PT and BM at diagnosis, BM at later timepoints); the pooled tests and the Kruskal–Wallis test treat these samples as independent.
-
-**Size of an effect.** As a guide, |ρ| or |r| below 0.1 is negligible, 0.1–0.3 weak, 0.3–0.5 moderate and 0.5 or more strong (conventional thresholds for correlations; Cohen, *Statistical Power Analysis for the Behavioral Sciences*, 2nd ed., 1988). With thousands of cells per sample and dozens of samples, even a negligible within-sample effect can be significant when it is consistent: read the size of an effect, not only its q.
-
-A sample is used when it has at least `r params$min_cells` cells in the analysed compartment (all cells, tumor cells or non-tumor cells); a within-sample comparison of a cell type needs at least `r params$min_cells_group` cells of that type and `r params$min_cells_group` other cells. A test needs at least `r params$min_samples` samples. `r if (isTRUE(params$average_per_patient)) "Several samples of the same patient and sample type (e.g. aspirates from both sides) are averaged and count as one sample." else ""` All p-values are exploratory; **q** is the p-value adjusted for multiple testing over all tests of the four questions (Benjamini–Hochberg), and q < 0.05 is shown in bold.
-
 ```{r samples}
 pct <- function(k, n, ok) ifelse(ok, 100 * k / n, NA_real_)
 
-# One row per sample: cell counts, marker means per compartment, cell-type shares
+# One row per sample: cell counts, marker means per compartment and per studied
+# cell type, cell-type shares
 samples <- cells %>%
   group_by(tissue, group, unit, sample, fm_id) %>%
   summarise(n_all = n(), n_tumor = sum(is_tumor), n_nontumor = sum(!is_tumor),
@@ -458,10 +306,13 @@ samples <- cells %>%
             across(all_of(markers), ~ mean_na(.x),            .names = "{.col}__all"),
             across(all_of(markers), ~ mean_na(.x[is_tumor]),  .names = "{.col}__tumor"),
             across(all_of(markers), ~ mean_na(.x[!is_tumor]), .names = "{.col}__nontumor"),
+            across(all_of(markers), ~ mean_na(.x[GD2neg]),    .names = "{.col}__GD2neg"),
+            across(all_of(markers), ~ mean_na(.x[Ki67Tu]),    .names = "{.col}__Ki67Tu"),
+            across(all_of(markers), ~ mean_na(.x[HSPC]),      .names = "{.col}__HSPC"),
             .groups = "drop")
-for (m in markers) for (ck in names(CELLS_LABEL)) {
-  v <- paste0(m, "__", ck)
-  samples[[v]][samples[[paste0("n_", ck)]] < params$min_cells] <- NA
+for (m in markers) {
+  for (ck in names(CELLS_LABEL)) samples[[paste0(m, "__", ck)]][samples[[paste0("n_", ck)]] < params$min_cells] <- NA
+  for (p in names(POPS)) samples[[paste0(m, "__", p)]][samples[[paste0("n_", p)]] < params$min_cells_group] <- NA
 }
 samples$pct_tumor <- pct(samples$n_tumor, samples$n_all, samples$n_all >= params$min_cells)
 for (p in names(POPS)) {
@@ -490,14 +341,14 @@ rank_biserial <- function(y, g) {
   n1 <- sum(g); n2 <- sum(!g); r <- rank(y)
   2 * (sum(r[g]) - n1 * (n1 + 1) / 2) / (n1 * n2) - 1
 }
-# Adjusted: ranks within images; partial correlation given nuclear area and DNA
+# Technical check only: ranks within images; partial correlation given nuclear area and DNA
 adj_pair <- function(x, y, cov, img) {
   R <- image_ranks(cbind(x, y, as.matrix(cov)), img)
   E <- resid_on(R[, 1:2], R[, 3:4])
   suppressWarnings(cor(E[, 1], E[, 2]))
 }
-# Adjusted: ranks within images; the cell type compared after removing the linear
-# effect of nuclear area and DNA (estimated together with the cell-type difference)
+# Technical check only: ranks within images; the cell type compared after removing the
+# linear effect of nuclear area and DNA (estimated together with the cell-type difference)
 adj_rank_biserial <- function(y, g, cov, img) {
   R <- image_ranks(cbind(y, as.matrix(cov)), img)
   b <- qr.coef(qr(cbind(1, g, R[, -1])), R[, 1]); b[is.na(b)] <- 0
@@ -547,47 +398,212 @@ test_across <- function(u) {
 }
 test_within <- function(w) {
   sets <- group_sets(w)
-  res <- bind_rows(lapply(names(sets), function(g) {
+  bind_rows(lapply(names(sets), function(g) {
     e <- sets[[g]]$eff; n <- length(e)
     p <- if (n >= params$min_samples) suppressWarnings(wilcox.test(e, mu = 0, exact = FALSE))$p.value else NA_real_
     data.frame(group = g, n = n, estimate = if (n) median(e) else NA_real_, p = p)
   }))
-  tab <- table(droplevels(factor(w$group, levels = groups)))
+}
+# Level of a marker in a cell type: difference between the BM sample types (PT
+# sections and BM cytospins are not compared)
+test_levels <- function(u) {
+  b <- u[u$group %in% BM_GROUPS, ]
+  tab <- table(droplevels(factor(b$group, levels = groups)))
   ok <- names(tab)[tab >= 3]
-  if (length(ok) >= 2) {
-    d <- w[w$group %in% ok, ]
-    res <- bind_rows(res, data.frame(group = "Between sample types", n = nrow(d), estimate = NA_real_,
-                                     p = kruskal.test(d$eff, droplevels(factor(d$group)))$p.value))
-  }
-  res
+  if (length(ok) < 2) return(NULL)
+  d <- b[b$group %in% ok, ]
+  data.frame(group = "Between sample types", n = nrow(d), estimate = NA_real_,
+             p = kruskal.test(d$y, droplevels(factor(d$group, levels = groups)))$p.value)
+}
+# Technical check: within-sample estimate with and without adjustment, per test
+adj_compare <- function(w, lab) {
+  sets <- group_sets(w)
+  bind_rows(lapply(names(sets), function(g) {
+    d <- sets[[g]]; d <- d[is.finite(d$eff_adj), ]
+    if (nrow(d) < params$min_samples) return(NULL)
+    cbind(lab, data.frame(group = g, n = nrow(d), est = median(d$eff), est_adj = median(d$eff_adj)))
+  }))
 }
 ```
+
+# Samples and data
+
+```{r data-overview}
+tissue_of <- function(g) ifelse(g == "PT", "PT", "BM")
+pt_tp <- if (any(cells$tissue == "PT")) table(distinct(cells[cells$tissue == "PT", ], sample, timepoint)$timepoint) else NULL
+if (!is.null(pt_tp))
+  GROUP_DESC["PT"] <- if (identical(names(pt_tp), "DE")) "primary tumor at diagnosis" else
+    paste0("primary tumor (", paste(names(pt_tp), pt_tp, sep = ": ", collapse = ", "), ")")
+own_id <- is.na(cells$patient) | cells$patient == "" | cells$group %in% params$sample_is_patient
+ov_tab <- cells %>% mutate(person = ifelse(own_id, sample, patient)) %>% group_by(group) %>%
+  summarise(Patients = n_distinct(person), Samples = n_distinct(sample), Images = n_distinct(roi), Cells = n(),
+            Tumor = sum(is_tumor), GD2neg = sum(GD2neg), Ki67Tu = sum(Ki67Tu), HSPC = sum(HSPC),
+            .groups = "drop")
+for (v in c("Patients", "Samples", "Images", "Cells", "Tumor")) ov_tab[[v]] <- fmt_n(ov_tab[[v]])
+for (p in names(POPS))
+  ov_tab[[p]] <- ifelse(tissue_of(ov_tab$group) %in% pop_tissues(p), fmt_n(ov_tab[[p]]), "&ndash;")
+ov_tab <- ov_tab %>% mutate(Description = GROUP_DESC[as.character(group)],
+                            group = GROUP_NAME[as.character(group)]) %>%
+  select(group, Description, everything())
+knitr::kable(ov_tab, align = c("l", "l", rep("r", ncol(ov_tab) - 2)),
+             col.names = c("Sample type", "Description", "Patients", "Samples", "Images", "Cells",
+                           "Tumor cells", POPS$GD2neg$name, POPS$Ki67Tu$name, POPS$HSPC$name))
+```
+
+```{r label-text, include = FALSE}
+pop_text <- function(p) {
+  li <- label_info[label_info$pop == p & !is.na(label_info$column), ]
+  li <- li[order(match(li$tissue, c("PT", "BM"))), ]
+  if (!nrow(li)) return(paste0("no cell annotated as ", paste(POPS[[p]]$labels, collapse = " or ")))
+  paste(paste0("&ldquo;", li$labels, "&rdquo; (", li$tissue, ")"), collapse = ", ")
+}
+bm_transfer <- any(label_info$tissue == "BM" & label_info$column %in% "celltype_tumor_transfer")
+own_groups <- intersect(params$sample_is_patient, groups)
+```
+
+`r if (length(own_groups)) paste0("*", paste(GROUP_NAME[own_groups], collapse = ", "), " samples have no patient identifier: each sample counts as one person.*") else ""`
+
+**Samples.** PT are tissue sections, BM samples cytospins of aspirates; images are the measured regions of a slide.
+
+**Cell types.** Clusters of cells with similar marker profiles, annotated manually, separately for PT and BM. *Tumor cells* are the cells of all tumor cell types. The studied cell types are annotated as: GD2neg Tu: `r pop_text("GD2neg")`; Ki67+ Tu: `r pop_text("Ki67Tu")`; HSPCs: `r pop_text("HSPC")`.`r if (bm_transfer) " In BM, the tumor subtypes were assigned by their similarity to the PT tumor subtypes." else ""`
+
+**Marker values.** The mean signal of each cell over its nucleus widened by one pixel (membrane markers are captured in this rim). Each sample was normalized on its own (capped at the 99.5th percentile, background removed, scaled to 0&ndash;1): values compare well between the cells of a sample, but only approximately between samples, and between PT and BM. GD2 was measured twice on the same slide, by IMC and by immunofluorescence (IF); elsewhere, GD2 means the IMC measurement.
+
+## GD2neg Tu in PT and BM
+
+```{r gd2neg-annotation, results = "asis"}
+gd2neg_tab <- bind_rows(lapply(intersect(c("PT", "BM"), pop_tissues("GD2neg")), function(t) {
+  tc <- cells[cells$tissue == t & cells$is_tumor, ]
+  g <- tc$GD2neg
+  if (!any(g)) return(NULL)
+  r_of <- function(m) {
+    if (!m %in% markers) return(NA_real_)
+    w <- within_pop("GD2neg", m, adjust = FALSE)
+    w <- w[w$tissue == t & is.finite(w$eff), ]
+    if (!nrow(w)) NA_real_ else median(tapply(w$eff, w$unit, mean))
+  }
+  ok <- tc %>% group_by(unit, sample) %>% summarise(ok = sum(GD2neg) >= params$min_cells_group &
+                                                      sum(!GD2neg) >= params$min_cells_group, .groups = "drop")
+  zero <- function(m, sel) if (m %in% markers) 100 * mean(tc[[m]][sel] == 0, na.rm = TRUE) else NA_real_
+  data.frame(tissue = t, label = label_info$labels[label_info$pop == "GD2neg" & label_info$tissue == t][1],
+             cells = sum(g), share = 100 * mean(g), units = n_distinct(ok$unit[ok$ok]),
+             z_type = zero("GD2", g), z_other = zero("GD2", !g),
+             r_imc = r_of("GD2"), r_if = r_of("GD2_IF"))
+}))
+if (nrow(gd2neg_tab)) {
+  lab_of <- function(t) paste0("&ldquo;", gd2neg_tab$label[gd2neg_tab$tissue == t], "&rdquo;")
+  both <- all(c("PT", "BM") %in% gd2neg_tab$tissue)
+  say(if (both) paste0("Annotated as ", lab_of("PT"), " in PT and as ", lab_of("BM"), " in BM; ",
+                       if (bm_transfer) "the BM cells were assigned by their similarity to the PT cells, so the two populations are related but not identical. "
+                       else "the two annotations were made separately and are not equivalent. ")
+      else paste0("Annotated as ", lab_of(gd2neg_tab$tissue[1]), ". "),
+      "How much GD2 these cells keep, compared with the other tumor cells (r = &minus;1: every cell of the type has less GD2 than every other tumor cell of its sample):\n\n")
+  tab <- with(gd2neg_tab, data.frame(Tissue = TISSUE_NAME[tissue], Annotation = paste0("&ldquo;", label, "&rdquo;"),
+                                     Cells = fmt_n(cells), `% of tumor cells` = fmt_pct(share),
+                                     Samples = units, z1 = fmt_pct(z_type), z2 = fmt_pct(z_other),
+                                     r1 = fmt_est(r_imc), r2 = fmt_est(r_if), check.names = FALSE))
+  head <- paste0('<th colspan="5"></th><th colspan="2" style="text-align:center">No GD2 signal (IMC)</th>',
+                 '<th colspan="2" style="text-align:center">GD2 vs the other tumor cells, median r</th>')
+  say(html_table(tab, col.names = c("Tissue", "Annotation", "Cells", "% of tumor cells",
+                                    paste0("Samples with &ge; ", params$min_cells_group, " cells"),
+                                    "these cells", "other tumor cells", "IMC", "IF"), head = head))
+  if (both) {
+    pt <- gd2neg_tab[gd2neg_tab$tissue == "PT", ]; bm <- gd2neg_tab[gd2neg_tab$tissue == "BM", ]
+    say(if (is.finite(pt$z_type) && is.finite(bm$z_type) && bm$z_type < pt$z_type - 10)
+          paste0("In BM, more of these cells keep some GD2 signal (", fmt_pct(100 - bm$z_type), ", PT ", fmt_pct(100 - pt$z_type),
+                 "): the BM population is GD2-*low* rather than GD2-negative. ")
+        else "Both populations have a similar share of cells without GD2 signal. ",
+        "Within-sample results for these cells in BM rest on the ", bm$units, " BM samples with at least ",
+        params$min_cells_group, " of them. Below, &ldquo;GD2neg Tu&rdquo; stands for both populations.\n\n")
+  }
+} else say("No GD2neg Tu annotated.\n\n")
+flush_say()
+```
+
+## Signal distribution
+
+Each marker over the cells of PT and of BM (all sample types), tumor and non-tumor cells: share of the cells per interval of values (logarithmic axis; values up to 0.0001 in the first interval) and share of cells without signal (value 0). The pooled values mix samples of different scales.
+
+```{r profiles-distribution, results = "asis"}
+prof_markers <- intersect(c("GD2", "GD2_IF", "CD34", "Ki67", "CXCR4"), markers)
+dist_plot <- function() {
+  lo <- -4; bw <- 0.1; nb <- round(-lo / bw)
+  rows <- list(); zeros <- list()
+  for (m in prof_markers) for (t in intersect(c("PT", "BM"), unique(cells$tissue))) for (tu in c(TRUE, FALSE)) {
+    v <- cells[[m]][cells$tissue == t & cells$is_tumor == tu]
+    v <- v[is.finite(v)]
+    if (length(v) < params$min_cells) next
+    comp <- if (tu) "Tumor cells" else "Non-tumor cells"
+    b <- pmin(pmax(floor((log10(v[v > 0]) - lo) / bw), 0), nb - 1)
+    rows[[length(rows) + 1]] <- data.frame(marker = m, tissue = t, comp = comp, x = lo + bw * (seq_len(nb) - 0.5),
+                                           pct = 100 * tabulate(b + 1, nbins = nb) / length(v))
+    zeros[[length(zeros) + 1]] <- data.frame(marker = m, tissue = t, comp = comp, zero = 100 * mean(v == 0))
+  }
+  d <- bind_rows(rows); z <- bind_rows(zeros)
+  if (!nrow(d)) return(NULL)
+  zl <- z %>% group_by(marker, tissue) %>%
+    summarise(lab = paste0("value 0: ", paste0(tolower(sub(" cells", "", comp)), " ", fmt_pct(zero), collapse = ", ")),
+              .groups = "drop")
+  fac <- function(x) {
+    x$marker <- factor(x$marker, levels = prof_markers, labels = MARKER_LABEL[prof_markers])
+    x$tissue <- factor(x$tissue, levels = c("PT", "BM"), labels = c("Primary tumor", "Bone marrow (all sample types)"))
+    x
+  }
+  d <- fac(d); zl <- fac(zl)
+  d$comp <- factor(d$comp, levels = names(COMP_COL))
+  ggplot(d, aes(x, pct, colour = comp)) +
+    geom_line(linewidth = 0.7) +
+    geom_text(data = zl, aes(x = -4, y = Inf, label = lab), inherit.aes = FALSE,
+              hjust = 0, vjust = 1.4, size = 2.7, colour = "grey25") +
+    scale_x_continuous(breaks = -4:0, labels = c("\u2264 0.0001", "0.001", "0.01", "0.1", "1")) +
+    scale_y_continuous(expand = expansion(mult = c(0.02, 0.3))) +
+    scale_colour_manual(values = COMP_COL, name = NULL) +
+    facet_grid(marker ~ tissue, scales = "free_y") +
+    labs(x = "Value per cell (log scale)", y = "% of cells per interval") +
+    theme_report + theme(strip.text = element_text(face = "bold"), legend.position = "top",
+                         legend.justification = "left", panel.grid.major.x = element_line(colour = "grey93"))
+}
+p_dist <- dist_plot()
+if (!is.null(p_dist)) emit_plot(p_dist, 9, 1.55 * length(prof_markers) + 1, "marker_profiles_distribution")
+```
+
+## Methods
+
+* **Across samples:** one value per sample (the mean of a marker over the cells of a compartment, or the share of a cell type) and Spearman's &rho; between the samples. Plots: one dot per sample, logarithmic axes (0 on a short linear stretch), a straight-line fit with 95% band as a guide; left all samples, right each sample type with its own axes.
+* **Within samples:** in each sample, Spearman's &rho; between two markers over its cells or, for a cell type, the rank-biserial r of a marker against the other cells of its compartment (r > 0: higher in the cell type; r = 0.4: in 70% of the pairs of one cell of the type and one other cell, the cell of the type has the higher value). The values of the samples are tested against 0 (Wilcoxon signed-rank test), so that samples, not cells, are the units ([Zimmerman et al. 2021](https://doi.org/10.1038/s41467-021-21038-1)). These values do not depend on the scaling of the samples.
+* **Effect size:** |&rho;| or |r| below 0.1 is negligible, 0.1&ndash;0.3 weak, 0.3&ndash;0.5 moderate, 0.5 or more strong (Cohen, *Statistical Power Analysis for the Behavioral Sciences*, 2nd ed., 1988). With thousands of cells and dozens of samples, negligible but consistent effects become significant.
+* **Units:** a sample needs at least `r params$min_cells` cells in the compartment, a cell type at least `r params$min_cells_group` cells (and as many other cells), a test at least `r params$min_samples` samples.`r if (isTRUE(params$average_per_patient)) " Samples of one patient and sample type are averaged." else ""` &ldquo;All samples&rdquo; pools PT and the BM sample types and can be driven by the differences between them. **q**: p-value adjusted over all tests of the Results (Benjamini&ndash;Hochberg); q < 0.05 in bold.
 
 ```{r comparisons}
 pair <- function(id, x, y, x_name = MARKER_LABEL[[x]], title = paste(x_name, "vs", MARKER_LABEL[[y]]), section = 1)
   list(id = id, section = section, kind = "pair", x = x, y = y, cells = c("all", "tumor"),
        x_name = x_name, y_name = MARKER_LABEL[[y]], title = title)
-pop <- function(id, section, p, y, y_cells = POPS[[p]]$ref, within = TRUE)
-  list(id = id, section = section, kind = "pop", pop = p, y = y, y_cells = y_cells, within = within,
+# Cell type: view "vs" = share vs the marker of the compartment, and the marker in the
+# cell type vs the other cells (within samples); view "in" = share vs the marker in the cell type
+pop <- function(id, section, p, y, view = "vs", y_cells = POPS[[p]]$ref, within = TRUE)
+  list(id = id, section = section, kind = "pop", pop = p, y = y, view = view,
+       y_cells = if (view == "in") p else y_cells, within = within && view == "vs" && y != "pct_tumor",
        cells = POPS[[p]]$ref,
        title = paste(POPS[[p]]$name, "vs", if (y == "pct_tumor") "tumor infiltration" else MARKER_LABEL[[y]]))
-SPECS <- list(
+CT_PAIRS <- list(c("GD2neg", "CD34"), c("GD2neg", "Ki67"), c("GD2neg", "CXCR4"),
+                 c("Ki67Tu", "GD2"), c("Ki67Tu", "CD34"), c("Ki67Tu", "CXCR4"),
+                 c("HSPC", "GD2"), c("HSPC", "Ki67"), c("HSPC", "CXCR4"))
+SPECS <- c(list(
   pair("GD2_GD2IF",  "GD2",    "GD2_IF", x_name = "GD2 (IMC)", section = 0),
   pair("GD2_Ki67",   "GD2",    "Ki67"),
   pair("GD2_CD34",   "GD2",    "CD34", x_name = "GD2 (IMC)"),
-  pair("GD2IF_CD34", "GD2_IF", "CD34", title = "GD2 (IF) vs CD34: spillover control"),
+  pair("GD2IF_CD34", "GD2_IF", "CD34"),
   pair("CD34_Ki67",  "CD34",   "Ki67"),
   pair("CD34_CXCR4", "CD34",   "CXCR4"),
-  pop("GD2neg_CD34",  2, "GD2neg", "CD34"),
-  pop("GD2neg_Ki67",  2, "GD2neg", "Ki67"),
-  pop("GD2neg_CXCR4", 2, "GD2neg", "CXCR4"),
-  pop("Ki67Tu_GD2",   3, "Ki67Tu", "GD2"),
-  pop("Ki67Tu_CD34",  3, "Ki67Tu", "CD34"),
-  pop("Ki67Tu_CXCR4", 3, "Ki67Tu", "CXCR4"),
-  pop("HSPC_tumor",   4, "HSPC", "pct_tumor", within = FALSE),
-  pop("HSPC_GD2",     4, "HSPC", "GD2", y_cells = "all", within = FALSE),
-  pop("HSPC_Ki67",    4, "HSPC", "Ki67"),
-  pop("HSPC_CXCR4",   4, "HSPC", "CXCR4"))
+  pop("GD2neg_inf", 2, "GD2neg", "pct_tumor"),
+  pop("Ki67Tu_inf", 2, "Ki67Tu", "pct_tumor"),
+  pop("HSPC_inf",   2, "HSPC",   "pct_tumor")),
+  unlist(lapply(CT_PAIRS, function(cp) {
+    hspc_gd2 <- cp[1] == "HSPC" && cp[2] == "GD2"     # GD2 is a tumor marker: HSPC share vs GD2 of all cells
+    list(pop(paste0(cp[1], "_", cp[2]), 3, cp[1], cp[2], y_cells = if (hspc_gd2) "all" else POPS[[cp[1]]]$ref,
+             within = !hspc_gd2),
+         pop(paste0(cp[1], "_", cp[2], "_in"), 3, cp[1], cp[2], view = "in"))
+  }), recursive = FALSE))
 names(SPECS) <- vapply(SPECS, `[[`, "", "id")
 
 axis_label <- function(s, v) {
@@ -595,27 +611,30 @@ axis_label <- function(s, v) {
   if (startsWith(v, "share__")) return(paste0(POPS[[s$pop]]$name, ", % of ", CELLS_OF[[POPS[[s$pop]]$ref]]))
   m <- sub("__.*", "", v); ck <- sub(".*__", "", v)
   nm <- if (s$kind == "pair" && m == s$x) s$x_name else MARKER_LABEL[[m]]
-  paste0(nm, ", mean of ", CELLS_OF[[ck]])
+  paste0(nm, ", mean of ", if (ck %in% names(POPS)) POPS[[ck]]$name else CELLS_OF[[ck]])
 }
 
-RES <- list(); stat_rows <- list(); within_rows <- list()
+RES <- list(); stat_rows <- list(); within_rows <- list(); adj_rows <- list()
 for (s in SPECS) {
   parts <- list()
   for (ck in s$cells) {
+    ws <- NULL; w_label <- NULL; w_measure <- NULL
     if (s$kind == "pair") {
       if (!all(c(s$x, s$y) %in% markers)) next
       xv <- paste0(s$x, "__", ck); yv <- paste0(s$y, "__", ck)
       ws <- within_pair(s$x, s$y, ck)
-      w_measure <- c("median Spearman rho", "median partial Spearman rho")
+      w_measure <- "median Spearman rho"
       w_label <- paste0("Spearman \u03c1 of ", s$x_name, " and ", s$y_name, "\nover ", CELLS_OF[[ck]], " of a sample")
     } else {
       xv <- paste0("share__", s$pop)
       yv <- if (s$y %in% markers) paste0(s$y, "__", s$y_cells) else s$y
-      if (!yv %in% names(units)) next
-      ws <- if (s$within && s$y %in% markers) within_pop(s$pop, s$y) else NULL
-      w_measure <- c("median rank-biserial r", "median adjusted rank-biserial r")
-      w_label <- if (!is.null(ws)) paste0("r: ", MARKER_LABEL[[s$y]], " in ", POPS[[s$pop]]$name, "\nvs the other ",
-                                          CELLS_LABEL[[POPS[[s$pop]]$ref]], " of a sample")
+      if (!all(c(xv, yv) %in% names(units))) next
+      if (s$within && s$y %in% markers) {
+        ws <- within_pop(s$pop, s$y)
+        w_measure <- "median rank-biserial r"
+        w_label <- paste0("r: ", MARKER_LABEL[[s$y]], " in ", POPS[[s$pop]]$name, "\nvs the other ",
+                          CELLS_LABEL[[POPS[[s$pop]]$ref]], " of a sample")
+      }
     }
     u <- units %>% transmute(group, unit, x = .data[[xv]], y = .data[[yv]]) %>% filter(is.finite(x), is.finite(y))
     if (nrow(u) < 3) next
@@ -623,31 +642,35 @@ for (s in SPECS) {
       summarise(eff = mean(eff), eff_adj = mean_na(eff_adj), .groups = "drop")
     if (!is.null(w) && nrow(w) < 3) w <- NULL
     key <- paste(s$id, ck)
-    lab <- data.frame(key = key, id = s$id, section = s$section, comparison = s$title, ck = ck,
-                      cells = if (s$kind == "pair") CELLS_LABEL[[ck]] else "")
-    sa  <- test_across(u)
-    sw  <- if (!is.null(w)) test_within(w)
-    wa  <- if (!is.null(w)) w %>% filter(is.finite(eff_adj)) %>% mutate(eff = eff_adj)
-    swa <- if (!is.null(wa) && nrow(wa) >= 3) test_within(wa)
-    kw_or <- function(sw, m) ifelse(sw$group == "Between sample types", "Kruskal-Wallis", m)
+    in_view <- s$kind == "pop" && s$view == "in"
+    row <- if (s$kind == "pair") paste0(s$title, " (", CELLS_LABEL[[ck]], ")") else
+           if (in_view) paste(MARKER_LABEL[[s$y]], "within", POPS[[s$pop]]$name) else s$title
+    view <- if (s$section != 3) "" else if (in_view) "Within the\ncell type" else "Compared with\nthe other cells"
+    lab <- data.frame(key = key, id = s$id, section = s$section, comparison = s$title, ck = ck, row = row, view = view)
+    sa <- test_across(u)
+    sw <- if (!is.null(w)) test_within(w)
+    sk <- if (in_view) test_levels(u)
     stat_rows[[key]] <- bind_rows(
       cbind(lab, level = LEVELS[1], measure = "Spearman rho", sa),
-      if (!is.null(sw))  cbind(lab, level = LEVELS[2], measure = kw_or(sw,  w_measure[1]), sw),
-      if (!is.null(swa)) cbind(lab, level = LEVELS[3], measure = kw_or(swa, w_measure[2]), swa))
+      if (!is.null(sw)) cbind(lab, level = LEVELS[2], measure = w_measure, sw),
+      if (!is.null(sk)) cbind(lab, level = LEVELS[3], measure = "Kruskal-Wallis, BM sample types", sk))
+    if (!is.null(w)) adj_rows[[key]] <- adj_compare(w, lab)
     if (!is.null(ws)) within_rows[[key]] <- cbind(lab, ws)
-    parts[[ck]] <- list(ck = ck, key = key, xv = xv, yv = yv, u = u, w = w, w_label = w_label)
+    parts[[ck]] <- list(ck = ck, key = key, xv = xv, yv = yv, u = u, w = w, w_label = w_label, level = in_view)
   }
   RES[[s$id]] <- list(spec = s, parts = parts)
 }
 results <- bind_rows(stat_rows)
-# q: over the tests of the four questions; the technical check on its own
+# q: over the tests of the Results; the technical check on its own
 results$q <- NA_real_
 for (main in c(TRUE, FALSE)) {
   i <- (results$section > 0) == main
   results$q[i] <- p.adjust(results$p[i], method = "BH")
 }
+adj <- bind_rows(adj_rows)
 write.csv(results, file.path(table_dir, "summary_all_tests.csv"), row.names = FALSE)
 write.csv(bind_rows(within_rows), file.path(table_dir, "within_sample_correlations.csv"), row.names = FALSE)
+write.csv(adj, file.path(table_dir, "within_sample_adjustment.csv"), row.names = FALSE)
 ```
 
 ```{r figures}
@@ -664,9 +687,8 @@ legend_scales <- function(gr) {
   list(scale_colour_manual(name = NULL, values = col, limits = ent, labels = lab, drop = FALSE),
        scale_shape_manual(name = NULL, values = shp, limits = ent, labels = lab, drop = FALSE))
 }
-# Log axis; with zeros a pseudo-log axis (linear near 0). The breaks follow the
-# range of each panel: evenly spaced within a factor of 10, otherwise 1-3-10 or
-# powers of ten (at most four), shown as 10^k below 0.001.
+# Log axis; with zeros a pseudo-log axis (linear near 0). Values below 0.001 are
+# labelled as powers of ten.
 log_axis <- function(v, aesthetic, pct = FALSE) {
   sc <- if (aesthetic == "x") scale_x_continuous else scale_y_continuous
   plain <- function(b) paste0(format(b, scientific = FALSE, drop0trailing = TRUE, trim = TRUE), if (pct) "%" else "")
@@ -730,7 +752,7 @@ stat_text <- function(n, est, p)
 
 scatter_fig <- function(part, s) {
   u <- part$u; u$group <- droplevels(u$group)
-  sa <- results[results$key == part$key & results$level == "Across samples", ]
+  sa <- results[results$key == part$key & results$level == LEVELS[1], ]
   pct_x <- grepl("share__|pct_", part$xv); pct_y <- grepl("share__|pct_", part$yv)
   base <- ggplot(u, aes(x, y)) +
     geom_smooth(method = "lm", formula = y ~ x, colour = "grey30", fill = "grey88", linewidth = 0.6) +
@@ -749,109 +771,358 @@ scatter_fig <- function(part, s) {
   list(p = p_all + p_g + plot_layout(widths = c(1, 1.75)), w = 12.5)
 }
 
-# Within samples: one box per sample type, unadjusted (white) and adjusted (grey) side by side
-within_fig <- function(part) {
-  w <- part$w
-  if (is.null(w)) return(NULL)
-  sw <- results[results$key == part$key & results$level == "Within samples", ]
-  w$group <- droplevels(w$group)
-  d <- mutate(w, facet = ifelse(group == "PT", "Primary tumor", "Bone marrow"), xg = as.character(group))
-  if (nlevels(w$group) > 1) d <- bind_rows(mutate(w, facet = "All samples", xg = "All samples"), d)
+# Per-sample values by sample type: all samples, PT, BM sample types
+box_fig <- function(d, val, y_lab, title, n_of, all = TRUE, log_y = FALSE, zero_line = TRUE) {
+  d$group <- droplevels(d$group)
+  d <- mutate(d, facet = ifelse(group == "PT", "Primary tumor", "Bone marrow"), xg = as.character(group))
+  if (all && nlevels(d$group) > 1) d <- bind_rows(mutate(d, facet = "All samples", xg = "All samples"), d)
   order_x <- intersect(c("All samples", ALL_GROUPS), unique(d$xg))
-  n_of <- setNames(sw$n, sw$group)
-  x_lab <- paste0(ifelse(order_x == "All samples", "All", order_x), "\nn = ", n_of[order_x])
-  d$xi <- match(d$xg, order_x)
-  d$jit <- runif(nrow(d), -0.07, 0.07)
-  adj <- any(is.finite(d$eff_adj))
-  off <- if (adj) c(Unadjusted = -0.19, Adjusted = 0.19) else c(Unadjusted = 0)
-  long <- bind_rows(mutate(d, version = "Unadjusted", val = eff),
-                    if (adj) mutate(d, version = "Adjusted", val = eff_adj)) %>% filter(is.finite(val))
-  long$x <- long$xi + off[long$version]
-  long$version <- factor(long$version, levels = names(off))
-  long$facet <- factor(long$facet, levels = intersect(c("All samples", "Primary tumor", "Bone marrow"), unique(long$facet)))
-  ggplot(long, aes(x, val)) +
-    geom_hline(yintercept = 0, colour = "grey50", linetype = "dashed", linewidth = 0.5) +
-    geom_boxplot(aes(group = interaction(xi, version), fill = version), outlier.shape = NA,
-                 width = if (adj) 0.34 else 0.55, colour = "grey35") +
-    geom_point(aes(x = x + jit, colour = group, shape = group), size = 1.6, alpha = 0.85) +
-    scale_fill_manual(values = c(Unadjusted = "white", Adjusted = "grey80"), name = NULL,
-                      labels = c(Unadjusted = "Unadjusted", Adjusted = upper_first(ADJ_LABEL)),
-                      guide = if (adj) "legend" else "none") +
+  x_lab <- setNames(paste0(ifelse(order_x == "All samples", "All", order_x), "\nn = ", n_of[order_x]), order_x)
+  d$xg <- factor(d$xg, levels = order_x)
+  d$facet <- factor(d$facet, levels = intersect(c("All samples", "Primary tumor", "Bone marrow"), unique(d$facet)))
+  d$val <- d[[val]]
+  ggplot(d, aes(xg, val)) +
+    (if (zero_line) geom_hline(yintercept = 0, colour = "grey50", linetype = "dashed", linewidth = 0.5)) +
+    geom_boxplot(outlier.shape = NA, width = 0.55, colour = "grey35") +
+    geom_point(aes(colour = group, shape = group), position = position_jitter(width = 0.08, height = 0, seed = 1),
+               size = 1.6, alpha = 0.85) +
+    (if (log_y) log_axis(d$val, "y")) +
     scale_colour_manual(values = GROUP_COL, guide = "none") +
     scale_shape_manual(values = GROUP_SHAPE, guide = "none") +
-    scale_x_continuous(breaks = seq_along(order_x), labels = x_lab, expand = expansion(add = 0.45)) +
+    scale_x_discrete(labels = x_lab) +
     facet_grid(~ facet, scales = "free_x", space = "free_x") +
-    labs(x = NULL, y = part$w_label, title = "Within samples") +
-    theme_report + theme(strip.text = element_text(face = "bold"), legend.position = "top",
-                         legend.justification = "left", legend.margin = margin(0, 0, 0, 0))
+    labs(x = NULL, y = y_lab, title = title) +
+    theme_report + theme(strip.text = element_text(face = "bold"))
 }
-
+within_fig <- function(part) {
+  if (is.null(part$w)) return(NULL)
+  sw <- results[results$key == part$key & results$level == LEVELS[2], ]
+  box_fig(part$w, "eff", part$w_label, "Within samples", setNames(sw$n, sw$group))
+}
+level_fig <- function(part, s) {
+  u <- part$u
+  n_of <- table(droplevels(u$group))
+  box_fig(u, "y", axis_label(s, part$yv), paste0("Level in ", POPS[[s$pop]]$name, ", by sample type"),
+          setNames(as.integer(n_of), names(n_of)), all = FALSE, log_y = TRUE, zero_line = FALSE)
+}
 part_figure <- function(part, s) {
-  sc <- scatter_fig(part, s); wf <- within_fig(part)
-  if (is.null(wf)) return(list(p = sc$p, w = sc$w, h = 4.3))
-  list(p = sc$p / wf + plot_layout(heights = c(1.25, 1)), w = sc$w, h = 8.1)
+  sc <- scatter_fig(part, s)
+  bottom <- if (isTRUE(part$level)) level_fig(part, s) else within_fig(part)
+  if (is.null(bottom)) return(list(p = sc$p, w = sc$w, h = 4.3))
+  # the boxes get a width that suits their number; the rest of the row stays empty
+  g <- unique(as.character(if (isTRUE(part$level)) part$u$group else part$w$group))
+  wb <- 1.4 + 0.75 * (length(g) + (!isTRUE(part$level) && length(g) > 1))
+  if (length(g) == 1)   # one sample type: side by side
+    return(list(p = sc$p + bottom + plot_layout(widths = c(sc$w - 1.6, wb)), w = sc$w + wb, h = 4.3))
+  if (wb < sc$w - 0.5) bottom <- bottom + plot_spacer() + plot_layout(widths = c(wb, sc$w - wb))
+  list(p = sc$p / bottom + plot_layout(heights = c(1.25, 1)), w = sc$w, h = 8.1)
 }
 
 stat_table <- function(part, s) {
   r <- results[results$key == part$key, ]
   bold_q <- function(q) ifelse(!is.na(q) & q < 0.05, paste0("<b>", fmt_p(q), "</b>"), fmt_p(q))
-  lv <- lapply(LEVELS, function(l) r[r$level == l & r$group != "Between sample types", ])
-  grp <- intersect(c("All samples", ALL_GROUPS), unique(unlist(lapply(lv, `[[`, "group"))))
-  a <- lv[[1]]; ia <- match(grp, a$group)
+  a <- r[r$level == LEVELS[1], ]; w <- r[r$level == LEVELS[2], ]; kw <- r[r$level == LEVELS[3], ]
+  grp <- intersect(c("All samples", ALL_GROUPS), unique(c(a$group, w$group)))
+  ia <- match(grp, a$group)
   tab <- data.frame(g = ifelse(grp == "All samples", "All samples", GROUP_NAME[grp]),
                     n1 = a$n[ia], e1 = fmt_est(a$estimate[ia]), p1 = fmt_p(a$p[ia]), q1 = bold_q(a$q[ia]))
   head <- '<th></th><th colspan="4" style="text-align:center">Across samples</th>'
   cn <- c("Samples", "n", "&rho;", "p", "q")
-  med <- if (s$kind == "pair") "median &rho;" else "median r"
-  w <- lv[[2]]
   if (nrow(w)) {
     iw <- match(grp, w$group)
     tab <- cbind(tab, data.frame(n2 = w$n[iw], e2 = fmt_est(w$estimate[iw]), p2 = fmt_p(w$p[iw]), q2 = bold_q(w$q[iw])))
     head <- paste0(head, '<th colspan="4" style="text-align:center">Within samples</th>')
-    cn <- c(cn, "n", med, "p", "q")
-    wa <- lv[[3]]
-    if (nrow(wa)) {
-      ja <- match(grp, wa$group)
-      same_n <- identical(wa$n[ja], w$n[iw])
-      if (!same_n) tab$n3 <- wa$n[ja]
-      tab <- cbind(tab, data.frame(e3 = fmt_est(wa$estimate[ja]), p3 = fmt_p(wa$p[ja]), q3 = bold_q(wa$q[ja])))
-      head <- paste0(head, sprintf('<th colspan="%d" style="text-align:center">Within samples, adjusted</th>', 3 + !same_n))
-      cn <- c(cn, if (!same_n) "n", med, "p", "q")
-    }
+    cn <- c(cn, "n", if (s$kind == "pair") "median &rho;" else "median r", "p", "q")
   }
-  kw <- r[r$group == "Between sample types", ]
-  note <- if (nrow(kw)) paste0("Difference between sample types (within samples, Kruskal&ndash;Wallis): ",
-                               paste(sprintf("%sp = %s, q = %s", ifelse(kw$level == LEVELS[3], "adjusted: ", ""),
-                                             fmt_p(kw$p), fmt_p(kw$q)), collapse = "; "), ".") else ""
-  paste0(html_table(tab, col.names = cn, head = head), note, "\n\n")
+  note <- if (nrow(kw)) sprintf("Level in %s, difference between the BM sample types (Kruskal&ndash;Wallis, %d samples): p = %s, q = %s.\n\n",
+                                POPS[[s$pop]]$name, kw$n[1], fmt_p(kw$p[1]), bold_q(kw$q[1])) else ""
+  paste0(html_table(tab, col.names = cn, head = head), note)
 }
 
-emit_spec <- function(id, intro = NULL) {
+# Figures and tables of one comparison; h = heading level of the tabs (all cells, tumor cells)
+emit_body <- function(id, h) {
   s <- SPECS[[id]]; parts <- RES[[id]]$parts
-  tabs <- s$kind == "pair" && length(parts) > 0
-  cat("\n\n## ", s$title, if (tabs) " {.tabset}", "\n\n", sep = "")
-  if (!is.null(intro)) cat(intro, "\n\n", sep = "")
   if (!length(parts)) { cat("Not enough samples for this comparison.\n\n"); return(invisible()) }
   for (part in parts) {
-    if (tabs) cat("### ", upper_first(CELLS_LABEL[[part$ck]]), "\n\n", sep = "")
+    if (s$kind == "pair") cat(strrep("#", h), " ", upper_first(CELLS_LABEL[[part$ck]]), "\n\n", sep = "")
     f <- part_figure(part, s)
     emit_plot(f$p, f$w, f$h, paste0(s$id, "_", part$ck))
     cat(stat_table(part, s))
   }
 }
+emit_spec <- function(id, h = 3, intro = NULL) {
+  s <- SPECS[[id]]
+  cat("\n\n", strrep("#", h), " ", s$title, if (s$kind == "pair" && length(RES[[id]]$parts)) " {.tabset}", "\n\n", sep = "")
+  if (!is.null(intro)) cat(intro, "\n\n", sep = "")
+  emit_body(id, h + 1)
+}
+# A cell type and a marker: compared with the other cells, and within the cell type (tabs)
+emit_ct <- function(p, y, intro = NULL) {
+  id <- paste0(p, "_", y)
+  cat("\n\n### ", SPECS[[id]]$title, " {.tabset}\n\n", sep = "")
+  if (!is.null(intro)) cat(intro, "\n\n", sep = "")
+  cat("#### Compared with the other cells\n\n"); emit_body(id, 5)
+  cat("#### Within ", POPS[[p]]$name, "\n\n", sep = ""); emit_body(paste0(id, "_in"), 5)
+}
 ```
 
 # Technical checks
 
-Imaging signals can go together for technical reasons, without any biological link. Within a sample, cells that are larger, that were cut thicker, or that lie in a brighter image tend to show more signal in every channel. Between samples, the overall signal differs with the staining, the measurement and the scaling of each sample (see *Marker values*). Such shared variation makes unrelated markers look correlated. Three checks estimate how much of it there is: GD2 measured twice, all marker pairs of the panel, and the relation of each marker to the nuclear area and the DNA signal of the cells.
+Signals can go together for technical reasons, without a biological link. Three checks: GD2 measured twice, the correlation of arbitrary pairs of channels between samples, and cell size and DNA.
+
+## GD2: IMC and IF
+
+GD2 was measured on the same slides by IMC and by immunofluorescence (IF). If both measure GD2, both signals are high in the tumor cells and low in the other cells.
+
+```{r example-images, results = "asis"}
+IMG_SLOTS <- c(PT = "PT", BM_tumor = "BM with tumor cells", BM_no_tumor = "BM without tumor cells")
+EXAMPLE_INTRO <- "One image of each kind, chosen at random (without tumor cells: preferably a control sample). Top: the whole image; bottom: the region in the orange frame, around the densest group of tumor cells or, without tumor cells, around the cell with the most GD2 (IF) signal. Left: the annotated cells (tumor cells dark green, GD2neg Tu light green, other cells grey); middle: GD2 (IMC); right: GD2 (IF). Display: linear, from the 1st to the 99.5th percentile of the pixels; both BM images use the scale of the BM image with tumor cells, so they compare directly."
+SLOT_TISSUE <- c(PT = "PT", BM_tumor = "BM", BM_no_tumor = "BM")
+has_tiff  <- requireNamespace("tiff", quietly = TRUE)
+img_found <- dir.exists(file.path(params$input, "img")) && dir.exists(file.path(params$input, "masks"))
+find_file <- function(dir, id) {
+  f <- file.path(params$input, dir, paste0(id, c(".tif", ".tiff")))
+  f[file.exists(f)][1]
+}
+# Pages of a multi-page TIFF (indices from 1; all pages if idx is NULL)
+read_pages <- function(f, idx = NULL) {
+  u <- if (is.null(idx)) NULL else sort(unique(idx))
+  pg <- if (!is.null(u)) tryCatch(tiff::readTIFF(f, all = u), error = function(e) NULL)
+  if (is.null(pg) || !is.list(pg) || length(pg) != length(u)) {
+    pg <- tryCatch(tiff::readTIFF(f, all = TRUE), error = function(e) NULL)
+    if (is.null(pg)) return(NULL)
+    if (length(pg) == 1 && length(dim(pg[[1]])) == 3)
+      pg <- lapply(seq_len(dim(pg[[1]])[3]), function(k) pg[[1]][, , k])
+    if (!is.null(u)) { if (length(pg) < max(u)) return(NULL); pg <- pg[u] }
+  }
+  pg <- lapply(pg, function(m) if (length(dim(m)) == 3) m[, , 1] else m)
+  if (is.null(idx)) pg else pg[match(idx, u)]
+}
+read_mask <- function(f) {
+  m <- tryCatch(tiff::readTIFF(f, as.is = TRUE), error = function(e) NULL)
+  if (is.null(m)) m <- tryCatch(tiff::readTIFF(f), error = function(e) NULL)    # floating-point masks
+  if (is.null(m)) return(NULL)
+  if (length(dim(m)) == 3) m <- m[, , 1]
+  m <- round(m); storage.mode(m) <- "integer"
+  m
+}
+label_means <- function(page, mask) {
+  lab <- as.vector(mask); keep <- lab > 0
+  s <- rowsum(as.vector(page)[keep], lab[keep]); n <- rowsum(rep(1, sum(keep)), lab[keep])
+  setNames(s[, 1] / n[, 1], rownames(s))
+}
+# Agreement of an image channel with the cell values of a marker (Spearman over the cells with signal)
+page_match <- function(page, mask, ci, m) {
+  if (!nrow(ci) || all(is.na(ci$object))) return(NA_real_)
+  v <- label_means(page, mask)[as.character(ci$object)]
+  ok <- is.finite(v) & is.finite(ci[[m]]) & ci[[m]] > 0
+  if (sum(ok) < 20) return(NA_real_)
+  suppressWarnings(cor(v[ok], ci[[m]][ok], method = "spearman"))
+}
+load_example <- function(id, t) {
+  fi <- find_file("img", id); fm <- find_file("masks", id); info <- img_info[[t]]
+  if (is.na(fi) || is.na(fm) || is.null(info)) return(NULL)
+  idx <- match(c(info$gd2, info$gd2_if), info$channels)       # image channels follow the "_mean" rows
+  if (anyNA(idx)) return(NULL)
+  mask <- read_mask(fm); pg <- read_pages(fi, idx)
+  if (is.null(mask) || is.null(pg) || !identical(dim(pg[[1]]), dim(mask))) return(NULL)
+  ci <- cells[cells$tissue == t & cells$image_id == id, ]
+  chk <- c(page_match(pg[[1]], mask, ci, "GD2"), page_match(pg[[2]], mask, ci, "GD2_IF"))
+  bad <- which(is.finite(chk) & chk < 0.8)
+  if (length(bad)) {                                          # other channel order: match the cell values
+    allp <- read_pages(fi)
+    for (j in bad) {
+      r <- vapply(allp, function(p) if (identical(dim(p), dim(mask))) page_match(p, mask, ci, c("GD2", "GD2_IF")[j]) else NA_real_, 1)
+      if (all(is.na(r)) || max(r, na.rm = TRUE) < 0.8) return(NULL)
+      idx[j] <- which.max(r); pg[[j]] <- allp[[idx[j]]]; chk[j] <- max(r, na.rm = TRUE)
+    }
+    rm(allp)
+  }
+  list(id = id, tissue = t, mask = mask, imc = pg[[1]], if_ = pg[[2]], cells = ci, page = idx, check = chk)
+}
+
+# Display helpers
+disp_lim <- function(m) {
+  q <- quantile(m, c(0.01, 0.995), names = FALSE, na.rm = TRUE)
+  if (q[2] <= q[1]) q[2] <- max(m, na.rm = TRUE)
+  q
+}
+stretch <- function(m, lim) pmin(pmax((m - lim[1]) / max(lim[2] - lim[1], 1e-12), 0), 1)
+centroids <- function(mask) {
+  lab <- as.vector(mask); keep <- lab > 0
+  n <- rowsum(rep(1, sum(keep)), lab[keep])
+  data.frame(label = as.integer(rownames(n)), px = n[, 1],
+             y = rowsum(as.vector(row(mask))[keep], lab[keep])[, 1] / n[, 1],
+             x = rowsum(as.vector(col(mask))[keep], lab[keep])[, 1] / n[, 1])
+}
+cell_edges <- function(m) {
+  right <- cbind(m[, -1, drop = FALSE], m[, ncol(m)]); down <- rbind(m[-1, , drop = FALSE], m[nrow(m), ])
+  m > 0 & (m != right | m != down)
+}
+annot_raster <- function(mask, ci, border = FALSE) {
+  col <- matrix("#FFFFFF", nrow(mask), ncol(mask))
+  col[mask > 0] <- "#BDBDBD"
+  col[mask > 0 & mask %in% ci$object[ci$is_tumor]] <- "#238B45"
+  col[mask > 0 & mask %in% ci$object[ci$GD2neg]] <- "#A1D99B"
+  if (border) col[cell_edges(mask)] <- "#FFFFFF"
+  as.raster(col)
+}
+raster_panel <- function(r, title = NULL, frame = NULL, interpolate = TRUE) {
+  nr <- nrow(r); nc <- ncol(r)
+  p <- ggplot(data.frame(x = c(0, nc), y = c(0, nr)), aes(x, y)) + geom_blank() +
+    annotation_raster(r, xmin = 0, xmax = nc, ymin = 0, ymax = nr, interpolate = interpolate) +
+    coord_fixed(xlim = c(0, nc), ylim = c(0, nr), expand = FALSE) + labs(title = title) +
+    theme_void(base_size = 10) +
+    theme(plot.title = element_text(face = "bold", size = 10, hjust = 0.5),
+          panel.border = element_rect(fill = NA, colour = "grey60"))
+  if (!is.null(frame))   # frame = rows r1, r2 and columns c1, c2 (row 1 at the top)
+    p <- p + annotate("rect", xmin = frame[3] - 1, xmax = frame[4], ymin = nr - frame[2], ymax = nr - frame[1] + 1,
+                      fill = NA, colour = "#E66101", linewidth = 0.8)
+  p
+}
+win <- function(c0, n, hw) {
+  lo <- max(1, round(c0) - hw + 1); hi <- min(n, lo + 2 * hw - 1)
+  c(max(1, hi - 2 * hw + 1), hi)
+}
+example_figure <- function(e, lim_imc, lim_if) {
+  mask <- e$mask; ci <- e$cells; nr <- nrow(mask); nc <- ncol(mask)
+  hw <- min(100, floor(min(nr, nc) / 4))
+  cen <- centroids(mask)
+  tum <- cen[cen$label %in% ci$object[ci$is_tumor], ]
+  if (nrow(tum)) {          # the densest group of tumor cells
+    cand <- if (nrow(tum) > 400) sample.int(nrow(tum), 400) else seq_len(nrow(tum))
+    cnt <- vapply(cand, function(i) sum(abs(tum$x - tum$x[i]) <= hw & abs(tum$y - tum$y[i]) <= hw), 1L)
+    i <- cand[which.max(cnt)]
+    near <- abs(tum$x - tum$x[i]) <= hw & abs(tum$y - tum$y[i]) <= hw
+    ctr <- c(mean(tum$y[near]), mean(tum$x[near]))
+  } else {                  # the cell with the most GD2 (IF) signal
+    lm <- label_means(e$if_, mask)[as.character(cen$label)]
+    j <- which.max(ifelse(cen$px >= 10, lm, -Inf))
+    ctr <- c(cen$y[j], cen$x[j])
+  }
+  rr <- win(ctr[1], nr, hw); cc <- win(ctr[2], nc, hw)
+  sub <- function(m) m[rr[1]:rr[2], cc[1]:cc[2], drop = FALSE]
+  fr <- c(rr, cc)
+  panels <- list(raster_panel(annot_raster(mask, ci), "Cell types", fr),
+                 raster_panel(as.raster(stretch(e$imc, lim_imc)), "GD2 (IMC)", fr),
+                 raster_panel(as.raster(stretch(e$if_, lim_if)), "GD2 (IF)", fr),
+                 raster_panel(annot_raster(sub(mask), ci, border = TRUE), interpolate = FALSE),
+                 raster_panel(as.raster(stretch(sub(e$imc), lim_imc)), interpolate = FALSE),
+                 raster_panel(as.raster(stretch(sub(e$if_), lim_if)), interpolate = FALSE))
+  asp <- min(max(nr / nc, 0.3), 3); asp_z <- (diff(rr) + 1) / (diff(cc) + 1)
+  list(p = wrap_plots(panels, ncol = 3, heights = c(asp, asp_z)), h = 10 / 3 * (asp + asp_z) + 0.5, size = 2 * hw)
+}
+rho_cells <- function(ci, sel) {
+  x <- ci$GD2[sel]; y <- ci$GD2_IF[sel]; ok <- is.finite(x) & is.finite(y)
+  if (sum(ok) < params$min_cells_group) NA_real_ else suppressWarnings(cor(x[ok], y[ok], method = "spearman"))
+}
+
+ex <- list()
+no_images <- function(why) cat("Example images not shown: ", why, "\n", sep = "", file = stderr())   # render log only
+if (!img_found || !has_tiff || !all(c("GD2", "GD2_IF") %in% markers)) {
+  no_images(if (!img_found) paste0("no img/ and masks/ folders in ", params$input) else
+            if (!has_tiff) "the R package tiff is not installed" else "GD2 (IMC) or GD2 (IF) was not measured")
+} else {
+  per_img <- cells %>% filter(!is.na(image_id)) %>% group_by(tissue, group, image_id) %>%
+    summarise(n = n(), n_tumor = sum(is_tumor), .groups = "drop") %>% filter(n >= params$min_cells)
+  per_img <- per_img[vapply(per_img$image_id, function(id) !is.na(find_file("img", id)) && !is.na(find_file("masks", id)), TRUE), ]
+  set.seed(params$image_seed)
+  pick <- function(d) if (nrow(d)) d$image_id[sample.int(nrow(d), 1)] else NA_character_
+  bm <- per_img[per_img$tissue == "BM", ]
+  bm_t <- bm[bm$n_tumor >= 20, ]; if (!nrow(bm_t)) bm_t <- bm[bm$n_tumor > 0, ]
+  bm_0 <- bm[bm$n_tumor == 0, ]; if (any(bm_0$group == "control")) bm_0 <- bm_0[bm_0$group == "control", ]
+  ids <- c(PT = pick(per_img[per_img$tissue == "PT", ]), BM_tumor = pick(bm_t), BM_no_tumor = pick(bm_0))
+  given <- unlist(params$example_images)
+  for (k in intersect(names(given), names(ids))) ids[[k]] <- given[[k]]
+  for (k in names(ids)) if (!is.na(ids[[k]])) ex[[k]] <- load_example(ids[[k]], SLOT_TISSUE[[k]])
+  # display range: PT image for PT, BM image with tumor cells for both BM images
+  ref <- list(PT = ex$PT, BM = if (!is.null(ex$BM_tumor)) ex$BM_tumor else ex$BM_no_tumor)
+  if (length(ex)) cat("### Example images {.tabset}\n\n", EXAMPLE_INTRO, "\n\n", sep = "")
+  else no_images(paste0("none of the images could be read from ", params$input))
+  for (k in names(IMG_SLOTS)[length(ex) > 0]) {
+    cat("#### ", IMG_SLOTS[[k]], "\n\n", sep = "")
+    e <- ex[[k]]
+    if (is.null(e)) { cat("No image of this kind was found.\n\n"); next }
+    r <- ref[[e$tissue]]
+    f <- example_figure(e, disp_lim(r$imc), disp_lim(r$if_))
+    emit_plot(f$p, 10, f$h, paste0("example_image_", k),
+              opts = if (capabilities("jpeg")) ', dev = "jpeg", dev.args = list(quality = 92)' else "")
+    ci <- e$cells; n_t <- sum(ci$is_tumor)
+    r_all <- rho_cells(ci, rep(TRUE, nrow(ci))); r_tum <- rho_cells(ci, ci$is_tumor)
+    cat(sprintf("%s, %s cells, %s; frame %d &times; %d pixels (1 pixel = 1 &mu;m). GD2 (IMC) and GD2 (IF) per cell in this image: &rho; = %s over all cells%s.\n\n",
+                GROUP_NAME[[as.character(ci$group[1])]], fmt_n(nrow(ci)),
+                if (n_t) paste(fmt_n(n_t), "tumor cells") else "no tumor cells", f$size, f$size, num(r_all),
+                if (is.finite(r_tum)) paste0(", ", num(r_tum), " over the tumor cells") else ""))
+  }
+  if (length(ex))
+    write.csv(bind_rows(lapply(names(ex), function(k) data.frame(
+      slot = k, image_id = ex[[k]]$id, tissue = ex[[k]]$tissue, page_GD2 = ex[[k]]$page[1], page_GD2_IF = ex[[k]]$page[2],
+      match_GD2 = ex[[k]]$check[1], match_GD2_IF = ex[[k]]$check[2]))),
+      file.path(table_dir, "example_images.csv"), row.names = FALSE)
+  rm(ex, ref); invisible(gc())
+}
+```
+
+### By cell type
+
+```{r gd2-celltype, results = "asis"}
+if (all(c("GD2", "GD2_IF") %in% markers) && any(!is.na(cells$celltype))) {
+  ok_cells <- cells[is.finite(cells$GD2) & is.finite(cells$GD2_IF), ]
+  ct <- ok_cells %>% filter(!is.na(celltype)) %>% group_by(tissue, celltype) %>%
+    summarise(n = n(), tumor = mean(is_tumor) > 0.5, IMC = mean(GD2), IF = mean(GD2_IF), .groups = "drop") %>%
+    filter(n >= params$min_cells)
+  # Separation of the tumor cells from the other cells of a sample: rank-biserial r per sample
+  gd2_sep <- ok_cells %>% group_by(tissue, unit, sample) %>%
+    filter(sum(is_tumor) >= params$min_cells_group, sum(!is_tumor) >= params$min_cells_group) %>%
+    summarise(IMC = rank_biserial(GD2, is_tumor), IF = rank_biserial(GD2_IF, is_tumor), .groups = "drop") %>%
+    group_by(tissue, unit) %>% summarise(IMC = mean(IMC), IF = mean(IF), .groups = "drop") %>%
+    group_by(tissue) %>% summarise(n = n(), IMC = median(IMC), IF = median(IF), .groups = "drop")
+  gd2_sep <- gd2_sep[order(match(gd2_sep$tissue, c("PT", "BM"))), ]
+  rho_ct <- ct %>% group_by(tissue) %>%
+    summarise(rho = if (n() >= 3) suppressWarnings(cor(IMC, IF, method = "spearman")) else NA_real_, .groups = "drop")
+  rho_ct <- rho_ct[order(match(rho_ct$tissue, c("PT", "BM"))), ]
+  write.csv(ct, file.path(table_dir, "GD2_IMC_IF_by_celltype.csv"), row.names = FALSE)
+  if (nrow(ct)) {
+    say("Mean GD2 per cell type, over all cells of PT or BM. ")
+    if (any(is.finite(rho_ct$rho)))
+      say("Across cell types, the two measurements correlate with &rho; = ",
+          paste0(num(rho_ct$rho), " (", rho_ct$tissue, ")", collapse = " and "), ". ")
+    if (nrow(gd2_sep))
+      say("Separation of the tumor cells from the other cells of a sample (median rank-biserial r; 1: every tumor cell above every other cell, 0: no separation): ",
+          paste0(gd2_sep$tissue, " IMC ", num(gd2_sep$IMC), ", IF ", num(gd2_sep$IF), " (", gd2_sep$n, " samples)", collapse = "; "), ".")
+    say("\n\n"); flush_say()
+    d <- pivot_longer(ct, c(IMC, IF), names_to = "method", values_to = "mean")
+    ord <- ct %>% arrange(match(tissue, c("PT", "BM")), IMC)
+    d$key <- factor(paste(d$tissue, d$celltype, sep = "___"), levels = paste(ord$tissue, ord$celltype, sep = "___"))
+    d$method <- factor(d$method, levels = c("IMC", "IF"), labels = c("GD2 (IMC)", "GD2 (IF)"))
+    d$tissue <- factor(d$tissue, levels = c("PT", "BM"), labels = TISSUE_NAME[c("PT", "BM")])
+    d$comp <- factor(ifelse(d$tumor, "Tumor cells", "Non-tumor cells"), levels = names(COMP_COL))
+    p <- ggplot(d, aes(mean, key, colour = comp)) +
+      geom_segment(aes(x = 0, xend = mean, yend = key), linewidth = 0.6) + geom_point(size = 2) +
+      scale_y_discrete(labels = function(x) sub(".*___", "", x)) +
+      scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+      scale_colour_manual(values = COMP_COL, name = NULL) +
+      facet_grid(tissue ~ method, scales = "free", space = "free_y") +
+      labs(x = "Mean value per cell", y = NULL) +
+      theme_report + theme(strip.text = element_text(face = "bold"), strip.text.y = element_text(angle = 0, hjust = 0),
+                           legend.position = "top", legend.justification = "left",
+                           panel.grid.major.y = element_line(colour = "grey93"), panel.spacing.x = unit(1.5, "lines"))
+    emit_plot(p, 8.5, 1.3 + 0.17 * nrow(ct), "GD2_IMC_IF_by_celltype")
+  }
+} else cat("Cell types or GD2 (IF) not available.\n\n")
+```
+
+```{r gd2-imc-if, results = "asis"}
+emit_spec("GD2_GD2IF", h = 3, intro = "Within samples: the two measurements over the cells of a sample; across samples: the sample means.")
+```
+
+## Shared signal between samples {.tabset}
 
 ```{r panel-reference}
 pair_key <- function(a, b) ifelse(a < b, paste(a, b, sep = "|"), paste(b, a, sep = "|"))
 STUDY_PAIRS <- data.frame(a = c("GD2", "GD2", "GD2_IF", "CD34", "CD34"), b = c("Ki67", "CD34", "CD34", "Ki67", "CXCR4"),
                           name = c("GD2 \u2013 Ki67", "GD2 (IMC) \u2013 CD34", "GD2 (IF) \u2013 CD34",
                                    "CD34 \u2013 Ki67", "CD34 \u2013 CXCR4"),
-                          html = c("GD2 &ndash; Ki67", "GD2 (IMC) &ndash; CD34", "GD2 (IF) &ndash; CD34",
-                                   "CD34 &ndash; Ki67", "CD34 &ndash; CXCR4"),
                           shape = c(16, 17, 2, 15, 18), stringsAsFactors = FALSE)
 STUDY_PAIRS$key  <- pair_key(STUDY_PAIRS$a, STUDY_PAIRS$b)
 STUDY_PAIRS$type <- ifelse(STUDY_PAIRS$a == "GD2_IF" | STUDY_PAIRS$b == "GD2_IF", "IF", "IMC")
@@ -868,10 +1139,8 @@ if (has_panel) {
   # Within samples: per-sample rho -> mean per unit -> median over the units of a tissue
   pw <- bind_rows(lapply(panel, `[[`, "within")) %>% inner_join(samp_map, by = "sample") %>%
     mutate(key = pair_key(ch1, ch2), type = pair_type(ch1, ch2)) %>%
-    group_by(tissue, unit, cells, key, type) %>%
-    summarise(across(c(rho, rho_img, rho_adj), mean_na), .groups = "drop") %>%
-    group_by(tissue, cells, key, type) %>%
-    summarise(n = sum(is.finite(rho)), across(c(rho, rho_img, rho_adj), median_na), .groups = "drop") %>%
+    group_by(tissue, unit, cells, key, type) %>% summarise(rho = mean_na(rho), .groups = "drop") %>%
+    group_by(tissue, cells, key, type) %>% summarise(n = sum(is.finite(rho)), rho = median_na(rho), .groups = "drop") %>%
     filter(n >= params$min_samples)
   # Across samples: channel means per unit -> Spearman rho between the units, per sample type
   pm <- bind_rows(lapply(panel, `[[`, "means")) %>% inner_join(samp_map, by = "sample") %>%
@@ -885,7 +1154,7 @@ if (has_panel) {
       M <- pivot_wider(sets[[g]][, c("unit", "channel", "mean")], names_from = channel, values_from = mean)
       M <- as.matrix(M[, -1, drop = FALSE])
       if (nrow(M) < params$min_samples) return(NULL)
-      M <- M[, colSums(is.finite(M)) >= params$min_samples & apply(M, 2, function(v) sd(v, na.rm = TRUE) > 0),
+      M <- M[, colSums(is.finite(M)) >= params$min_samples & apply(M, 2, function(v) isTRUE(sd(v, na.rm = TRUE) > 0)),
              drop = FALSE]
       if (ncol(M) < 2) return(NULL)
       r <- suppressWarnings(cor(M, method = "spearman", use = "pairwise.complete.obs"))
@@ -904,112 +1173,70 @@ if (has_panel) {
   write.csv(pa, file.path(table_dir, "panel_pairs_across_samples.csv"), row.names = FALSE)
   write.csv(cc, file.path(table_dir, "markers_vs_area_dna.csv"), row.names = FALSE)
   has_panel <- nrow(pw) > 0 && nrow(pa) > 0
+  imc_w <- if (has_panel) pw %>% filter(type == "IMC", cells == "all") %>% group_by(tissue) %>%
+    summarise(rho = median_na(rho), .groups = "drop") %>% arrange(match(tissue, c("PT", "BM")))
 }
 ```
 
-```{r emit-technical-1, results = "asis"}
-emit_spec("GD2_GD2IF", intro = "The same protein measured by two methods on the same slide. Within samples, a clear positive correlation is expected when both measurements capture GD2 &ndash; above all over the tumor cells. Across samples, the sample means of the two measurements go together only when the means are comparable between samples.")
-```
+`r if (has_panel) paste0("Between samples, the mean signals of unrelated channels tend to rise and fall together (staining, measurement, scaling of each sample). Reference: the across-sample &rho; of all pairs of IMC channels of the panel (", n_panel_ch, " channels; grey) and of GD2 (IF) with each IMC channel (blue), per sample type; the black symbols are the study pairs. A study pair within the bulk of its violin is no stronger than an arbitrary pair of channels.", if (nrow(imc_w)) paste0(" Within samples, arbitrary pairs of IMC channels have a median &rho; of ", paste0(num(imc_w$rho), " (", imc_w$tissue, ")", collapse = " and "), " over all cells.") else "") else "This check needs the full marker panel, which is not available."`
 
-## All marker pairs of the panel {.tabset}
-
-`r if (has_panel) paste0("The four study markers are compared with all pairs of IMC channels of the panel (", n_panel_ch, " channels; DNA channels and channels with known quality problems are left out), as a reference for the correlation two markers show without a specific link. Many of these pairs are biologically related (e.g. two markers of the same cell type), so the reference is not a pure null; but when most pairs are positively correlated, a positive correlation of two study markers says little by itself. GD2 (IF) is compared with each IMC channel separately (blue): IF and IMC are measured with different methods, so variation shared by all IMC channels does not reach the IF signal. The black symbols are the study pairs; the tables give their value and its percentile among the reference pairs (90% = higher than 90% of them).") else "The panel-wide check needs the full marker panel, which is not available."`
-
-```{r emit-technical-2, results = "asis"}
+```{r panel-reference-plots, results = "asis"}
 if (has_panel) {
-  pair_points <- function(d) {
+  for (ck in c("all", "tumor")) {
+    d <- pa[pa$cells == ck & is.finite(pa$rho), ]
+    if (!nrow(d)) next
+    cat("### ", upper_first(CELLS_LABEL[[ck]]), "\n\n", sep = "")
+    sets <- intersect(c("All samples", ALL_GROUPS), unique(d$group))
+    n_set <- distinct(d, group, n)
+    lab <- paste0(ifelse(sets == "All samples", "All", sets), "\nn = ", n_set$n[match(sets, n_set$group)])
+    d$x <- match(d$group, sets) + ifelse(d$type == "IMC", -0.18, 0.18)
     st <- d %>% inner_join(STUDY_PAIRS[, c("key", "name")], by = "key")
     st$name <- factor(st$name, levels = STUDY_PAIRS$name)
     st$x <- st$x + ifelse(st$type == "IMC", (match(st$name, STUDY_PAIRS$name[STUDY_PAIRS$type == "IMC"]) - 2.5) * 0.03, 0)
-    st
-  }
-  ref_layers <- function(d, st, x_breaks, x_labels) {
-    med <- d %>% group_by(across(any_of("tissue")), x, type) %>% summarise(m = median(val), .groups = "drop")
-    list(geom_hline(yintercept = 0, colour = "grey50", linetype = "dashed", linewidth = 0.5),
-         geom_violin(aes(group = x, fill = type), width = 0.32, scale = "width", colour = "grey45", linewidth = 0.3),
-         geom_segment(data = med, aes(x = x - 0.11, xend = x + 0.11, y = m, yend = m), colour = "grey25", linewidth = 0.6),
-         geom_point(data = st, aes(shape = name), size = 2.4, colour = "black"),
-         scale_fill_manual(values = TYPE_FILL, labels = TYPE_NAME, breaks = c("IMC", "IF"), name = "Reference"),
-         scale_shape_manual(values = setNames(STUDY_PAIRS$shape, STUDY_PAIRS$name), name = "Study markers", drop = TRUE),
-         scale_x_continuous(breaks = x_breaks, labels = x_labels, expand = expansion(add = 0.45)),
-         theme_report, theme(strip.text = element_text(face = "bold")))
-  }
-  cell_value <- function(v, pc) ifelse(is.finite(v), paste0(fmt_est(v), ifelse(is.finite(pc), paste0(" (", round(pc), "%)"), "")), "")
-  for (ck in c("all", "tumor")) {
-    # ---- within samples ----
-    d <- pw[pw$cells == ck, ]
-    d <- bind_rows(mutate(d, version = "Unadjusted", val = rho), mutate(d, version = "Adjusted", val = rho_adj)) %>%
-      filter(is.finite(val))
-    if (nrow(d)) {
-      cat("### Within samples, ", CELLS_LABEL[[ck]], "\n\n", sep = "")
-      tis <- intersect(c("PT", "BM"), unique(d$tissue))
-      vers <- intersect(c("Unadjusted", "Adjusted"), unique(d$version))
-      d$x <- match(d$version, vers) + ifelse(d$type == "IMC", -0.18, 0.18)
-      d$tissue <- factor(d$tissue, levels = tis, labels = paste0(TISSUE_NAME[tis], ifelse(tis == "BM", " (all sample types)", "")))
-      st <- pair_points(d)
-      p <- ggplot(d, aes(x, val)) +
-        ref_layers(d, st, seq_along(vers), c(Unadjusted = "Unadjusted", Adjusted = "Adjusted for image,\nnuclear area and DNA")[vers]) +
-        facet_wrap(~ tissue, nrow = 1) +
-        labs(x = NULL, y = paste0("Within-sample Spearman \u03c1 over ", CELLS_OF[[ck]], "\n(median over the samples)"))
-      emit_plot(p, 4.2 * length(tis) + 2.6, 4.4, paste0("panel_pairs_within_", ck))
-      # table: study pairs and the reference medians
-      cols <- expand.grid(version = vers, tissue = tis, stringsAsFactors = FALSE)
-      val_of <- function(t, v, k) { x <- pw[pw$cells == ck & pw$tissue == t & pw$key == k, ]
-        if (!nrow(x)) NA_real_ else x[[if (v == "Adjusted") "rho_adj" else "rho"]][1] }
-      ref_of <- function(t, v, type) { x <- pw[pw$cells == ck & pw$tissue == t & pw$type == type, ]
-        x[[if (v == "Adjusted") "rho_adj" else "rho"]] }
-      rows <- lapply(seq_len(nrow(STUDY_PAIRS)), function(i) vapply(seq_len(nrow(cols)), function(j) {
-        v <- val_of(cols$tissue[j], cols$version[j], STUDY_PAIRS$key[i])
-        cell_value(v, pctile(v, ref_of(cols$tissue[j], cols$version[j], STUDY_PAIRS$type[i])))
-      }, ""))
-      meds <- lapply(c("IMC", "IF"), function(ty) vapply(seq_len(nrow(cols)), function(j)
-        fmt_est(median_na(ref_of(cols$tissue[j], cols$version[j], ty))), ""))
-      tab <- data.frame(Pair = c(STUDY_PAIRS$html, paste0("<i>Median: ", c("all pairs of IMC channels", "GD2 (IF) with each IMC channel"), "</i>")),
-                        do.call(rbind, c(rows, meds)), stringsAsFactors = FALSE)
-      head <- paste0("<th></th>", paste(sprintf('<th colspan="%d" style="text-align:center">%s</th>', length(vers), TISSUE_NAME[tis]), collapse = ""))
-      cat(html_table(tab, col.names = c("", ifelse(cols$version == "Adjusted", "adjusted", "unadjusted")), head = head))
-    }
-    # ---- across samples ----
-    d <- pa[pa$cells == ck & is.finite(pa$rho), ] %>% mutate(val = rho)
-    if (nrow(d)) {
-      cat("### Across samples, ", CELLS_LABEL[[ck]], "\n\n", sep = "")
-      sets <- intersect(c("All samples", ALL_GROUPS), unique(d$group))
-      n_set <- d %>% distinct(group, n)
-      lab <- paste0(ifelse(sets == "All samples", "All", sets), "\nn = ", n_set$n[match(sets, n_set$group)])
-      d$x <- match(d$group, sets) + ifelse(d$type == "IMC", -0.18, 0.18)
-      st <- pair_points(d)
-      p <- ggplot(d, aes(x, val)) + ref_layers(d, st, seq_along(sets), lab) +
-        labs(x = NULL, y = paste0("Spearman \u03c1 between the samples' means\nover ", CELLS_OF[[ck]]))
-      emit_plot(p, 1.1 * length(sets) + 3.6, 4.4, paste0("panel_pairs_across_", ck))
-      val_of <- function(g, k) { x <- d[d$group == g & d$key == k, ]; if (!nrow(x)) NA_real_ else x$rho[1] }
-      rows <- lapply(seq_len(nrow(STUDY_PAIRS)), function(i) vapply(sets, function(g) {
-        v <- val_of(g, STUDY_PAIRS$key[i])
-        cell_value(v, pctile(v, d$rho[d$group == g & d$type == STUDY_PAIRS$type[i]]))
-      }, ""))
-      meds <- lapply(c("IMC", "IF"), function(ty) vapply(sets, function(g) fmt_est(median_na(d$rho[d$group == g & d$type == ty])), ""))
-      tab <- data.frame(Pair = c(STUDY_PAIRS$html, paste0("<i>Median: ", c("all pairs of IMC channels", "GD2 (IF) with each IMC channel"), "</i>")),
-                        do.call(rbind, c(rows, meds)), stringsAsFactors = FALSE)
-      cat(html_table(tab, col.names = c("", ifelse(sets == "All samples", "All samples", GROUP_NAME[sets]))))
-    }
+    med <- d %>% group_by(x, type) %>% summarise(m = median(rho), .groups = "drop")
+    p <- ggplot(d, aes(x, rho)) +
+      geom_hline(yintercept = 0, colour = "grey50", linetype = "dashed", linewidth = 0.5) +
+      geom_violin(aes(group = x, fill = type), width = 0.32, scale = "width", colour = "grey45", linewidth = 0.3) +
+      geom_segment(data = med, aes(x = x - 0.11, xend = x + 0.11, y = m, yend = m), colour = "grey25", linewidth = 0.6) +
+      geom_point(data = st, aes(shape = name), size = 2.4, colour = "black") +
+      scale_fill_manual(values = TYPE_FILL, labels = TYPE_NAME, breaks = c("IMC", "IF"), name = "Reference") +
+      scale_shape_manual(values = setNames(STUDY_PAIRS$shape, STUDY_PAIRS$name), name = "Study markers", drop = TRUE) +
+      scale_x_continuous(breaks = seq_along(sets), labels = lab, expand = expansion(add = 0.45)) +
+      labs(x = NULL, y = paste0("Spearman \u03c1 between the samples' means\nover ", CELLS_OF[[ck]])) +
+      theme_report
+    emit_plot(p, 1.1 * length(sets) + 3.6, 4.2, paste0("panel_pairs_across_", ck))
   }
 }
 ```
 
-## Nuclear area and DNA
+## Cell size and DNA
 
-```{r emit-technical-3, results = "asis"}
+```{r covariates, results = "asis"}
 if (has_panel && nrow(cc)) {
-  cat("Within-sample Spearman &rho; between each marker and the nuclear area or the DNA signal of the cells (median over the samples). Positive values: cells with larger nuclei, or with more DNA signal, also show more of the marker. Variation that all markers share in this way is technical (more cell material in the measured area) and is removed by the adjusted estimates. Some of it is biological: cycling cells contain more DNA and express Ki67, and cell types differ in size.\n\n")
+  say("Within-sample Spearman &rho; of each marker with the nuclear area and the DNA signal of the cells (median over the samples): larger cells, or cells with more DNA, show more signal in most channels.")
+  a <- if (nrow(adj)) adj[adj$section > 0, ] else adj
+  if (nrow(a)) {
+    a$d <- a$est_adj - a$est
+    big <- a[which.max(abs(a$d)), ]
+    cross <- sum((abs(a$est) >= 0.1) != (abs(a$est_adj) >= 0.1))
+    say(" Removing this effect (and differences between the images of a sample) changes the within-sample results by a median of ",
+        fmt_est(median(abs(a$d))), " (at most ", fmt_est(max(abs(a$d))), ": ", big$row, ", ",
+        ifelse(big$group == "All samples", "all samples", GROUP_NAME[as.character(big$group)]), "); ",
+        if (cross == 0) "no result moves across |0.1|, the limit of a weak effect."
+        else paste0(cross, " of ", nrow(a), " results move across |0.1|, the limit of a weak effect."),
+        " The Results are shown without this adjustment.")
+  }
+  say("\n\n"); flush_say()
   tis <- intersect(c("PT", "BM"), unique(cc$tissue))
   cols <- expand.grid(cov = c("area", "DNA"), cells = c("all", "tumor"), tissue = tis, stringsAsFactors = FALSE)
   cols <- cols[vapply(seq_len(nrow(cols)), function(j) any(cc$tissue == cols$tissue[j] & cc$cells == cols$cells[j]), TRUE), ]
   imc <- setdiff(unique(cc$channel), "GD2_IF")
-  row_names <- c(MARKER_LABEL[intersect(names(MARKER_LABEL), unique(cc$channel))], "<i>Median of all IMC channels</i>")
-  tab <- data.frame(Marker = unname(row_names), do.call(cbind, lapply(seq_len(nrow(cols)), function(j) {
-    x <- cc[cc$tissue == cols$tissue[j] & cc$cells == cols$cells[j], ]
-    c(fmt_est(x[[cols$cov[j]]][match(intersect(names(MARKER_LABEL), unique(cc$channel)), x$channel)]),
-      fmt_est(median_na(x[[cols$cov[j]]][x$channel %in% imc])))
-  })), stringsAsFactors = FALSE)
+  mk <- intersect(names(MARKER_LABEL), unique(cc$channel))
+  tab <- data.frame(Marker = c(unname(MARKER_LABEL[mk]), "<i>Median of all IMC channels</i>"),
+                    do.call(cbind, lapply(seq_len(nrow(cols)), function(j) {
+                      x <- cc[cc$tissue == cols$tissue[j] & cc$cells == cols$cells[j], ]
+                      c(fmt_est(x[[cols$cov[j]]][match(mk, x$channel)]), fmt_est(median_na(x[[cols$cov[j]]][x$channel %in% imc])))
+                    })), stringsAsFactors = FALSE)
   grp <- unique(cols[, c("tissue", "cells")])
   head <- paste0("<th></th>", paste(sprintf('<th colspan="2" style="text-align:center">%s, %s</th>',
                                             grp$tissue, CELLS_LABEL[grp$cells]), collapse = ""))
@@ -1017,296 +1244,233 @@ if (has_panel && nrow(cc)) {
 } else cat("Nuclear area or DNA signal not available.\n\n")
 ```
 
-# Overview
+# Results
 
-All tests of the four questions at a glance. Each dot is one test: its color shows the direction and strength of the association (ρ or r; red = positive, blue = negative), its size the significance after correction for multiple testing (q), and a black ring marks q < 0.05. The three panels have **their own color scales**, because the across-sample correlations are much larger than the within-sample ones. Columns: all samples together, then each sample type (control to REL: bone marrow).
+Each comparison: across samples (top, one dot per sample), then within samples (bottom, one dot per sample: the correlation over its cells) or the level by sample type; the tests below.
 
-```{r overview, fig.width = 12, fig.height = 0.3 * length(unique(paste(results$comparison, results$cells)[results$section > 0])) + 2.4}
-ov <- results %>% filter(section > 0, group != "Between sample types") %>%
-  mutate(row = ifelse(cells == "", comparison, paste0(comparison, " (", cells, ")")),
-         section = factor(SECTION_NAME[as.character(section)], levels = SECTION_NAME[-1]),
-         group = factor(ifelse(group == "All samples", "All", group), levels = c("All", ALL_GROUPS)),
-         size = ifelse(is.na(q), 0, pmin(-log10(q), 4)), sig = !is.na(q) & q < 0.05)
-ov$row <- factor(ov$row, levels = rev(unique(ov$row)))
-ov$group <- droplevels(ov$group)
-ov_rows <- distinct(ov, section, row) %>% mutate(group = factor("All", levels = levels(ov$group)))
-ov_levels <- intersect(LEVELS, unique(ov$level))
-fill_title <- c("Across samples:\n\u03c1", "Within samples:\nmedian \u03c1 or r", "Within, adjusted:\nmedian \u03c1 or r")
-ov_panel <- function(i) {
-  lv <- ov_levels[i]; d <- ov[ov$level == lv, ]
-  lim <- max(0.1, ceiling(20 * max(abs(d$estimate), na.rm = TRUE)) / 20)
-  first <- i == 1; last <- i == length(ov_levels)
-  ggplot(d, aes(group, row)) +
-    geom_blank(data = ov_rows) +
-    geom_point(aes(fill = estimate, size = size, colour = sig), shape = 21, stroke = 0.7) +
-    scale_fill_gradient2(name = fill_title[match(lv, LEVELS)], low = "#2166AC", mid = "#EEEEEE", high = "#B2182B",
-                         midpoint = 0, limits = c(-lim, lim), oob = squish) +
-    scale_size_continuous(name = "q", range = c(1.2, 6.5), limits = c(0, 4), breaks = 1:4,
-                          labels = c("0.1", "0.01", "0.001", "\u2264 0.0001")) +
-    scale_colour_manual(values = c(`TRUE` = "black", `FALSE` = "grey75"), guide = "none") +
-    scale_x_discrete(drop = FALSE) +
-    facet_grid(section ~ ., scales = "free_y", space = "free_y") +
-    labs(x = NULL, y = NULL, title = lv) + theme_bw(base_size = 10) +
-    theme(plot.title = element_text(face = "bold", size = 10), panel.grid.minor = element_blank(),
-          axis.text.x = element_text(angle = 45, hjust = 1),
-          strip.text.y = if (last) element_text(angle = 0, hjust = 0) else element_blank(),
-          strip.background = if (last) element_rect(fill = "grey95") else element_blank(),
-          axis.text.y = if (first) element_text() else element_blank(),
-          axis.ticks.y = if (first) element_line() else element_blank())
-}
-p_ov <- wrap_plots(lapply(seq_along(ov_levels), ov_panel), nrow = 1) + plot_layout(guides = "collect")
-p_ov
-save_plot(p_ov, "overview_all_tests.png", 12, 0.3 * nlevels(ov$row) + 2.4)
-```
+## Marker&ndash;marker correlation
 
-# 1. Two markers
-
-Two markers measured in the same cells. **Across samples**: the mean of each marker over the cells of a sample. **Within samples**: Spearman's ρ between the two markers over the cells of each sample. Both are shown for all cells and for the tumor cells only (tabs). Among all cells, a correlation also reflects the mix of cell types (e.g. GD2+ tumor cells next to GD2− blood cells); among the tumor cells it concerns the tumor cells themselves.
-
-```{r section-1, results = "asis"}
+```{r results-markers, results = "asis"}
 emit_spec("GD2_Ki67")
-emit_spec("GD2_CD34", intro = "GD2 measured by IMC. Leftover GD2 signal in the CD34 channel (see *GD2 and CD34 in IMC*) would show up here as a positive within-sample correlation; the next comparison is the control.")
-emit_spec("GD2IF_CD34", intro = "The same comparison with GD2 measured by immunofluorescence, which has no spillover into the CD34 channel. A within-sample correlation seen with the IMC GD2 but not here points to spillover; one seen with both is more likely biological. Across samples, see *All marker pairs of the panel*: the means of IMC channels co-vary between samples, those of IF and IMC channels much less.")
+emit_spec("GD2_CD34", intro = "GD2 (Gd155) and CD34 (Gd156) are measured on neighboring masses, so a small part of the signal of one can appear in the other ([Chevrier et al. 2018](https://doi.org/10.1016/j.cels.2018.02.010)).")
+emit_spec("GD2IF_CD34", intro = "GD2 measured by IF, free of this spillover.")
 emit_spec("CD34_Ki67")
 emit_spec("CD34_CXCR4")
 ```
 
-# 2. GD2neg tumor cells
+## Cell type&ndash;infiltration
 
-```{r gd2neg-annotation, results = "asis"}
-gd2neg_tab <- bind_rows(lapply(pop_tissues("GD2neg"), function(t) {
-  tc <- cells[cells$tissue == t & cells$is_tumor, ]
-  g <- tc$GD2neg
-  if (!any(g)) return(NULL)
-  r_of <- function(m) {
-    if (!m %in% markers) return(NA_real_)
-    w <- within_pop("GD2neg", m, adjust = FALSE)
-    w <- w[w$tissue == t & is.finite(w$eff), ]
-    if (!nrow(w)) NA_real_ else median(tapply(w$eff, w$unit, mean))
-  }
-  ok <- tc %>% group_by(unit, sample) %>% summarise(ok = sum(GD2neg) >= params$min_cells_group &
-                                                      sum(!GD2neg) >= params$min_cells_group, .groups = "drop")
-  zero <- function(m, sel) if (m %in% markers) 100 * mean(tc[[m]][sel] == 0, na.rm = TRUE) else NA_real_
-  data.frame(tissue = t, label = label_info$labels[label_info$pop == "GD2neg" & label_info$tissue == t][1],
-             cells = sum(g), share = 100 * mean(g), units = n_distinct(ok$unit[ok$ok]),
-             z_type = zero("GD2", g), z_other = zero("GD2", !g),
-             r_imc = r_of("GD2"), r_if = r_of("GD2_IF"))
-}))
-if (nrow(gd2neg_tab)) {
-  lab_of <- function(t) paste0("&ldquo;", gd2neg_tab$label[gd2neg_tab$tissue == t], "&rdquo;")
-  both <- all(c("PT", "BM") %in% gd2neg_tab$tissue)
-  cat("GD2neg Tu compared with the other tumor cells. ",
-      if (both) paste0("In PT, these cells are annotated as ", lab_of("PT"), ", in BM as ", lab_of("BM"), ". ",
-                       if (bm_transfer) "In BM, they were assigned by their similarity to the PT tumor subtypes; the two populations are therefore related but not identical. "
-                       else "The two annotations were made separately, on the clusters of PT and of BM, and are not equivalent. ")
-      else paste0("These cells are annotated as ", lab_of(gd2neg_tab$tissue[1]), ". "),
-      "The table shows how much GD2 they have left: the share of their cells without any GD2 signal (IMC), against the other tumor cells, ",
-      "and r of GD2 in these cells against the other tumor cells of the same sample (r = &minus;1: every cell of the type has less GD2 than every other tumor cell).\n\n", sep = "")
-  tab <- with(gd2neg_tab, data.frame(Tissue = TISSUE_NAME[tissue], Annotation = paste0("&ldquo;", label, "&rdquo;"),
-                                     Cells = fmt_n(cells), `% of tumor cells` = fmt_pct(share),
-                                     Samples = units, z1 = fmt_pct(z_type), z2 = fmt_pct(z_other),
-                                     r1 = fmt_est(r_imc), r2 = fmt_est(r_if), check.names = FALSE))
-  head <- paste0('<th colspan="5"></th><th colspan="2" style="text-align:center">No GD2 signal (IMC)</th>',
-                 '<th colspan="2" style="text-align:center">GD2 vs the other tumor cells, median r</th>')
-  cat(html_table(tab, col.names = c("Tissue", "Annotation", "Cells", "% of tumor cells",
-                                    paste0("Samples with &ge; ", params$min_cells_group, " cells"),
-                                    "these cells", "other tumor cells", "IMC", "IF"), head = head))
-  if (both) {
-    pt <- gd2neg_tab[gd2neg_tab$tissue == "PT", ]; bm <- gd2neg_tab[gd2neg_tab$tissue == "BM", ]
-    cmp <- if (is.finite(pt$z_type) && is.finite(bm$z_type) && bm$z_type < pt$z_type - 10)
-      paste0("In BM, more of these cells keep some GD2 signal (", fmt_pct(100 - bm$z_type), " against ", fmt_pct(100 - pt$z_type),
-             " in PT): the BM population is GD2-*low* rather than GD2-negative",
-             if (is.finite(pt$r_imc) && is.finite(bm$r_imc) && bm$r_imc > pt$r_imc + 0.1)
-               paste0(", and it differs less from the other tumor cells (median r ", fmt_est(bm$r_imc), " against ", fmt_est(pt$r_imc), " in PT)") else "",
-             ". ")
-    else "The two populations have a similar share of cells without GD2 signal. "
-    cat(cmp, "Within-sample comparisons in BM need at least ", params$min_cells_group, " of these cells and ",
-        params$min_cells_group, " other tumor cells in a sample, which ", bm$units,
-        " BM samples have; the BM results rest on these samples. In the following, &ldquo;GD2neg Tu&rdquo; stands for both populations.\n\n", sep = "")
-  }
+The share of each cell type against the share of tumor cells among all cells, across samples.
+
+```{r results-infiltration, results = "asis"}
+for (id in c("GD2neg_inf", "Ki67Tu_inf", "HSPC_inf")) emit_spec(id)
+```
+
+## Cell type&ndash;marker correlation
+
+Two tabs per cell type and marker. **Compared with the other cells:** across samples, the share of the cell type against the mean of the marker over the tumor cells (GD2neg Tu, Ki67+ Tu) or the non-tumor cells (HSPCs); within samples, the marker in the cell type against the other cells of the sample (r). **Within the cell type:** the mean of the marker over the cells of the type only, against the share of the type across samples, and by sample type.
+
+```{r results-celltypes, results = "asis"}
+for (cp in CT_PAIRS)
+  emit_ct(cp[1], cp[2], intro = if (cp[1] == "HSPC" && cp[2] == "GD2")
+    "GD2 is a tumor marker: across samples, the share of HSPCs is compared with GD2 over all cells.")
+```
+
+## Overview
+
+```{r overview-setup}
+ov_all <- results %>% filter(section > 0, level != LEVELS[3], is.finite(estimate)) %>%
+  mutate(col = factor(ifelse(group == "All samples", "All", as.character(group)), levels = c("All", ALL_GROUPS)),
+         size = ifelse(is.na(q), 0, pmin(-log10(q), 4)), sig = !is.na(q) & q < 0.05)
+ov_plot <- function(d, title, fill_name, facet = FALSE) {
+  d$col <- droplevels(d$col)
+  d$row <- factor(d$row, levels = rev(unique(d$row)))
+  lim <- max(0.1, ceiling(20 * max(abs(d$estimate))) / 20)
+  p <- ggplot(d, aes(col, row)) +
+    geom_point(aes(fill = estimate, size = size, colour = sig), shape = 21, stroke = 0.7) +
+    scale_fill_gradient2(name = fill_name, low = "#2166AC", mid = "#EEEEEE", high = "#B2182B",
+                         midpoint = 0, limits = c(-lim, lim), oob = squish) +
+    scale_size_continuous(name = "q", range = c(1.2, 6.5), limits = c(0, 4), breaks = 1:4,
+                          labels = c("0.1", "0.01", "0.001", "\u2264 0.0001")) +
+    scale_colour_manual(values = c(`TRUE` = "black", `FALSE` = "grey75"), guide = "none") +
+    labs(x = NULL, y = NULL, title = title) + theme_bw(base_size = 10) +
+    theme(plot.title = element_text(face = "bold", size = 10), panel.grid.minor = element_blank(),
+          strip.text.y = element_text(angle = 0, hjust = 0), strip.background = element_rect(fill = "grey95"))
+  p <- p + guides(fill = guide_colourbar(order = 1), size = guide_legend(order = 2))
+  if (facet && length(unique(d$view)) > 1) p <- p + facet_grid(view ~ ., scales = "free_y", space = "free_y")
+  list(p = p, h = max(2.4, 0.3 * nlevels(d$row) + 1.3))
 }
-cat("**Across samples**: the share of GD2neg Tu among the tumor cells against the mean marker level of the tumor cells. **Within samples**: the marker in GD2neg Tu against the other tumor cells of the same sample (rank-biserial r; r > 0 = higher in GD2neg Tu). The cell types are mutually exclusive: the other tumor cells include the other annotated tumor subtypes",
-    if (any(cells$Ki67Tu & cells$tissue == "PT")) "; in PT, these include the proliferating Ki67+ Tu, so that GD2neg Tu have less Ki67 than the other tumor cells partly by construction" else "",
-    ".\n\n", sep = "")
+emit_ov <- function(sec, lv, name) {
+  d <- ov_all[ov_all$section == sec & ov_all$level == lv, ]
+  if (!nrow(d)) return(invisible(FALSE))
+  o <- ov_plot(d, lv, if (lv == LEVELS[1]) "\u03c1" else if (sec == 1) "median \u03c1" else "median r", facet = sec == 3)
+  emit_plot(o$p, 8, o$h, paste0("overview_", name, "_", if (lv == LEVELS[1]) "across" else "within"))
+  invisible(TRUE)
+}
+
+# Text helpers
+key_order <- unique(results$key)
+where <- function(g) ifelse(g == "All samples", "all samples", GROUP_NAME[as.character(g)])
+and_list <- function(x) if (length(x) < 2) x else paste(paste(x[-length(x)], collapse = ", "), "and", x[length(x)])
+sig_rows <- function(sec, lv, min_est = 0) {
+  r <- results[results$section %in% sec & results$level == lv & !is.na(results$q) & results$q < 0.05, ]
+  if (lv != LEVELS[3]) r <- r[is.finite(r$estimate) & abs(r$estimate) >= min_est, ]
+  r[order(match(r$key, key_order), match(as.character(r$group), c("All samples", ALL_GROUPS))), ]
+}
+n_tests <- function(sec, lv) sum(results$section %in% sec & results$level == lv & !is.na(results$p))
+# What a result means (direction of the estimates of one test)
+meaning <- function(x) {
+  s <- SPECS[[x$id[1]]]
+  if (length(unique(sign(x$estimate))) > 1) return("the direction differs between sample types")
+  up <- x$estimate[1] > 0; more <- if (up) "more" else "less"
+  if (x$level[1] == LEVELS[2]) {
+    if (s$kind == "pair") return(paste0("cells with more ", s$x_name, " have ", more, " ", s$y_name))
+    return(paste0(more, " ", MARKER_LABEL[[s$y]], " in ", POPS[[s$pop]]$name, " than in the other ", CELLS_LABEL[[POPS[[s$pop]]$ref]]))
+  }
+  if (s$kind == "pair") return(paste0("samples with more ", s$x_name, " have ", more, " ", s$y_name))
+  if (s$y == "pct_tumor") return(paste0("samples with more ", POPS[[s$pop]]$name, " have ", if (up) "more" else "fewer", " tumor cells"))
+  if (s$view == "in") return(paste0(POPS[[s$pop]]$name, " have ", more, " ", MARKER_LABEL[[s$y]], " where they are more frequent"))
+  paste0("samples with more ", POPS[[s$pop]]$name, " have ", more, " ", MARKER_LABEL[[s$y]], " in ", CELLS_OF[[s$y_cells]])
+}
+list_rows <- function(h, extra = function(x) rep("", nrow(x)), explain = TRUE) {
+  paste(vapply(unique(h$key), function(k) {
+    x <- h[h$key == k, ]
+    paste0("*", x$row[1], "* (", paste0(where(x$group), " ", num(x$estimate), extra(x), collapse = ", "), ")",
+           if (explain) paste0(": ", meaning(x)) else "")
+  }, ""), collapse = "; ")
+}
+# Percentile of a marker pair among all pairs of IMC channels in the same samples (across)
+pct_num <- function(x) vapply(seq_len(nrow(x)), function(i) {
+  s <- SPECS[[x$id[i]]]
+  if (!has_panel || s$kind != "pair") return(NA_real_)
+  ref <- pa[pa$cells == x$ck[i] & pa$group == as.character(x$group[i]), ]
+  v <- ref$rho[ref$key == pair_key(s$x, s$y)]
+  if (!length(v)) NA_real_ else pctile(v[1], ref$rho[ref$type == pair_type(s$x, s$y)])
+}, 1)
+pct_txt <- function(x) { pc <- pct_num(x); ifelse(is.finite(pc), paste0(" [", round(pc), "%]"), "") }
+tum_med <- units %>% group_by(group) %>% summarise(m = median_na(pct_tumor), .groups = "drop")
+low_tum <- as.character(tum_med$group[is.finite(tum_med$m) & tum_med$m < 1 & tum_med$group %in% setdiff(BM_GROUPS, "control")])
 ```
 
-```{r section-2, results = "asis"}
-for (id in c("GD2neg_CD34", "GD2neg_Ki67", "GD2neg_CXCR4")) emit_spec(id)
+Each dot is one test: its color shows the direction and strength of the association (red positive, blue negative; each plot has its own scale), its size the q-value, and a black ring marks q < 0.05. Columns: all samples together, then each sample type.
+
+### Marker&ndash;marker
+
+```{r overview-markers, results = "asis"}
+if (emit_ov(1, LEVELS[1], "markers")) {
+  h <- sig_rows(1, LEVELS[1])
+  say("**Across samples:** ", nrow(h), " of ", n_tests(1, LEVELS[1]), " correlations are significant (q < 0.05)",
+      if (nrow(h)) paste0(", ", if (all(h$estimate > 0)) "all" else sum(h$estimate > 0), " of them positive (samples with more of one marker have more of the other)"),
+      ". ")
+  pc <- if (nrow(h)) pct_num(h) else numeric(0)
+  if (any(is.finite(pc))) {
+    top <- h[is.finite(pc) & pc >= 90, ]
+    say("Ranked among all pairs of IMC channels in the same samples, they reach a median percentile of ", round(median(pc, na.rm = TRUE)),
+        "% (50%: as strong as a typical pair of unrelated channels)",
+        if (nrow(top)) paste0("; above the 90th percentile: ", list_rows(top, pct_txt, explain = FALSE)) else "; none is above the 90th percentile",
+        ". ", if (median(pc, na.rm = TRUE) < 90) "Most of them therefore reflect signal that all channels share between samples rather than a link between the two markers." else "")
+  }
+  say("\n\n"); flush_say()
+}
+if (emit_ov(1, LEVELS[2], "markers")) {
+  h <- sig_rows(1, LEVELS[2], 0.1)
+  say("**Within samples:** ",
+      if (nrow(h)) paste0("correlations of at least weak size (|&rho;| &ge; 0.1, q < 0.05): ", list_rows(h),
+                          ". The other tests show negligible or no correlation.")
+      else "no correlation of at least weak size (|&rho;| &ge; 0.1, q < 0.05): the markers are not associated in the same cells.",
+      if (has_panel && nrow(imc_w)) paste0(" Unrelated pairs of IMC channels: median &rho; ", paste0(num(imc_w$rho), " (", imc_w$tissue, ")", collapse = " and "), ".") else "",
+      "\n\n")
+  flush_say()
+}
 ```
 
-# 3. Ki67+ tumor cells
+### Cell type&ndash;infiltration
 
-Ki67+ Tu (proliferating tumor cells) compared with the other tumor cells, in PT. **Across samples**: the share of Ki67+ Tu among the tumor cells against the mean marker level of the tumor cells. **Within samples**: the marker in Ki67+ Tu against the other tumor cells of the same sample (rank-biserial r; r > 0 = higher in Ki67+ Tu). The other tumor cells include the GD2neg Tu, which have little GD2 by definition.
-
-```{r section-3, results = "asis"}
-for (id in c("Ki67Tu_GD2", "Ki67Tu_CD34", "Ki67Tu_CXCR4")) emit_spec(id)
+```{r overview-infiltration, results = "asis"}
+if (emit_ov(2, LEVELS[1], "infiltration")) {
+  h <- sig_rows(2, LEVELS[1])
+  say("**Across samples:** ")
+  if (nrow(h)) {
+    say("significant correlations (q < 0.05): ", list_rows(h), ".")
+    lt <- intersect(low_tum, as.character(h$group))
+    if (length(lt)) say(" In ", and_list(GROUP_NAME[lt]), ", tumor cells are less than 1% of the cells (median), so a few misassigned cells can drive such correlations.")
+  } else say("no significant correlation (q < 0.05).")
+  say(" A share is one value per sample, so there is no within-sample view.\n\n"); flush_say()
+}
 ```
 
-# 4. HSPCs
+### Cell type&ndash;marker
 
-HSPCs in BM, as a share of the **non-tumor cells**, so that tumor cells do not lower the share simply by taking up room. Tumor infiltration and GD2 are compared across samples only: tumor infiltration is the share of tumor cells among all cells, and GD2 the mean of all cells (the tumor signal). For Ki67 and CXCR4, **across samples**: the HSPC share against the mean marker level of the non-tumor cells; **within samples**: the marker in HSPCs against the other non-tumor cells of the same sample (rank-biserial r; r > 0 = higher in HSPCs).
-
-```{r section-4, results = "asis"}
-for (id in c("HSPC_tumor", "HSPC_GD2", "HSPC_Ki67", "HSPC_CXCR4")) emit_spec(id)
+```{r overview-celltypes, results = "asis"}
+if (emit_ov(3, LEVELS[1], "celltypes")) {
+  h <- sig_rows(3, LEVELS[1])
+  say("**Across samples:** ", if (nrow(h)) paste0("significant correlations (q < 0.05): ", list_rows(h), ".")
+      else "no significant correlation (q < 0.05).", "\n\n")
+  flush_say()
+}
+if (emit_ov(3, LEVELS[2], "celltypes")) {
+  h <- sig_rows(3, LEVELS[2], 0.1)
+  say("**Within samples:** ",
+      if (nrow(h)) paste0("differences of at least weak size (|r| &ge; 0.1, q < 0.05): ", list_rows(h),
+                          ". The other tests show negligible or no difference.")
+      else "no difference of at least weak size (|r| &ge; 0.1, q < 0.05).")
+  kw <- sig_rows(3, LEVELS[3])
+  say(" ", if (nrow(kw)) paste0("Levels within a cell type that differ between the BM sample types (Kruskal&ndash;Wallis, q < 0.05): ",
+                                and_list(unique(kw$row)), ".")
+      else "No level within a cell type differs significantly between the BM sample types (Kruskal&ndash;Wallis).", "\n\n")
+  flush_say()
+}
 ```
 
 # Conclusions
 
 ```{r conclusions, results = "asis"}
-buf <- character(0)
-say <- function(..., sep = "") buf <<- c(buf, paste(..., sep = sep))
-rm_ <- results[results$section > 0 & results$group != "Between sample types", ]
-size_of <- function(e) as.character(cut(abs(e), c(-Inf, 0.1, 0.3, 0.5, Inf), right = FALSE,
-                                        labels = c("negligible", "weak", "moderate", "strong")))
-num   <- function(e) ifelse(is.finite(e), sub("^-", "&minus;", fmt_est(e)), "n.a.")
-where <- function(g) ifelse(g == "All samples", "all samples", GROUP_NAME[g])
-get_est <- function(id, ck, level, g = "All samples") {
-  x <- results[results$id == id & results$ck == ck & results$level == level & results$group == g, ]
-  if (nrow(x)) x$estimate[1] else NA_real_
-}
-title_of <- function(k) { x <- results[results$key == k, ][1, ]
-  paste0(sub(": spillover control", "", x$comparison, fixed = TRUE), if (nzchar(x$cells)) paste0(" (", x$cells, ")") else "") }
-corr_phrase <- function(e) if (abs(e) < 0.1) "not correlated" else
-  paste0(size_of(e), "ly ", if (e > 0) "positively" else "negatively", " correlated")
-and_list <- function(x) if (length(x) < 2) x else paste(paste(x[-length(x)], collapse = ", "), "and", x[length(x)])
-key_order <- unique(results$key[results$section > 0])
-by_group <- function(h) h[order(match(h$group, c("All samples", ALL_GROUPS))), ]
-
-# Within samples: adjusted estimates if available
-lev_w <- if (any(rm_$level == LEVELS[3])) LEVELS[3] else LEVELS[2]
-wr   <- rm_[rm_$level == lev_w & !is.na(rm_$p), ]
-sig  <- !is.na(wr$q) & wr$q < 0.05
-hits <- wr[sig & abs(wr$estimate) >= 0.1, ]
-n_mod <- sum(sig & abs(wr$estimate) >= 0.3)
-unadj <- rm_[rm_$level == LEVELS[2] & !is.na(rm_$p), ]
-unadj_hits <- unadj[!is.na(unadj$q) & unadj$q < 0.05 & abs(unadj$estimate) >= 0.1, ]
-
-# Technical reference (all cells)
-tech <- list(shared = FALSE, if_lower = FALSE, within_pos = FALSE)
+# Within samples
+w_all <- results[results$section > 0 & results$level == LEVELS[2] & !is.na(results$p), ]
+w_sig <- w_all[!is.na(w_all$q) & w_all$q < 0.05, ]
+w_mod <- w_sig[abs(w_sig$estimate) >= 0.3, ]
+say("* **Within samples**, where all cells of a sample share one scale, ", nrow(w_sig), " of ", nrow(w_all),
+    " tests are significant (q < 0.05), ",
+    if (nrow(w_mod)) paste0("but only ", length(unique(w_mod$key)), if (length(unique(w_mod$key)) == 1) " comparison reaches" else " comparisons reach",
+                            " a moderate effect (|&rho;| or |r| &ge; 0.3): ",
+                            list_rows(w_mod[order(match(w_mod$key, key_order)), ]), ". The other associations are weak or negligible.")
+    else "but none reaches a moderate effect (|&rho;| or |r| &ge; 0.3): the markers are at most weakly associated in the same cells.",
+    "\n")
+# Across samples
 if (has_panel) {
-  imc_w <- pw %>% filter(type == "IMC", cells == "all") %>% group_by(tissue) %>%
-    summarise(raw = median_na(rho), adj = median_na(rho_adj), .groups = "drop")
-  imc_w <- imc_w[order(match(imc_w$tissue, c("PT", "BM"))), ]
-  ab <- pa %>% filter(cells == "all", group != "All samples") %>% group_by(group, type) %>%
-    summarise(med = median_na(rho), .groups = "drop")
-  ab <- ab[order(match(ab$group, ALL_GROUPS)), ]
-  ab_imc <- ab[ab$type == "IMC", ]; ab_if <- ab[ab$type == "IF", ]
-  tech$shared     <- nrow(ab_imc) > 0 && median(ab_imc$med, na.rm = TRUE) >= 0.2
-  tech$if_lower   <- nrow(ab_if) > 0 && nrow(ab_imc) > 0 && median(ab_if$med, na.rm = TRUE) < median(ab_imc$med, na.rm = TRUE) - 0.1
-  tech$within_pos <- nrow(imc_w) > 0 && all(imc_w$raw >= 0.05, na.rm = TRUE)
+  ab <- pa %>% filter(cells == "all", group != "All samples", type == "IMC") %>% group_by(group) %>%
+    summarise(med = median_na(rho), .groups = "drop") %>% arrange(match(group, ALL_GROUPS))
+  shared <- nrow(ab) > 0 && median(ab$med, na.rm = TRUE) >= 0.2
+  say("* **Across samples**, ",
+      if (shared) paste0("unrelated pairs of IMC channels already correlate (median &rho; per sample type ", num(min(ab$med)), " to ", num(max(ab$med)),
+                         "): correlations of marker means largely follow signal that all channels share between samples and are not evidence of a specific link by themselves. ")
+      else paste0("unrelated pairs of IMC channels correlate little (median &rho; per sample type ", num(min(ab$med)), " to ", num(max(ab$med)), "). "),
+      "The shares of cell types do not depend on the scaling of the signal, but on the annotation.\n")
 }
-
-# ---- overall ----
-say("**Overall.** Within samples, where all cells are on the same scale, ",
-    if (n_mod == 0) "the markers are associated only weakly, if at all. " else "most associations are weak. ",
-    sprintf("Of the %d within-sample tests%s, %d are significant (q < 0.05); %d of them reach at least a weak effect (|&rho;| or |r| &ge; 0.1) and %d a moderate one (&ge; 0.3).",
-            nrow(wr), if (lev_w == LEVELS[3]) " after adjustment" else "", sum(sig), nrow(hits), n_mod),
-    if (tech$shared) " Across samples, the correlations are larger, but they largely follow variation that all IMC channels share between samples, and they differ between sample types." else
-      " Across samples, the correlations differ between sample types.",
-    "\n\n", sep = "")
-
-# ---- within samples ----
-say("**Within samples**, associations of at least weak size (|&rho;| or |r| &ge; 0.1, q < 0.05",
-    if (lev_w == LEVELS[3]) ", after adjustment for image, nuclear area and DNA" else "", "):\n\n", sep = "")
-if (nrow(hits)) {
-  for (k in intersect(key_order, hits$key)) {
-    h <- by_group(hits[hits$key == k, ]); s <- SPECS[[h$id[1]]]
-    vals <- paste(vapply(seq_len(nrow(h)), function(i) {
-      ue <- get_est(h$id[i], h$ck[i], LEVELS[2], h$group[i])
-      paste0(where(h$group[i]), " ", if (lev_w == LEVELS[3]) paste0(num(ue), ", adjusted ") else "", num(h$estimate[i]))
-    }, ""), collapse = "; ")
-    up <- sum(sign(h$estimate)) >= 0
-    what <- if (s$kind == "pair") paste0(size_of(max(abs(h$estimate))), if (up) " positive" else " negative", " correlation") else
-      paste0(MARKER_LABEL[[s$y]], " ", if (up) "higher" else "lower", " in ", POPS[[s$pop]]$name, " than in the other ",
-             CELLS_LABEL[[POPS[[s$pop]]$ref]], " (", size_of(max(abs(h$estimate))), ")")
-    say("* **", title_of(k), "**: ", what, "; median ", if (s$kind == "pair") "&rho;" else "r", ": ", vals, ".",
-        if (h$id[1] == "GD2neg_Ki67" && !up) " Partly expected from the annotation: proliferating tumor cells form their own type (Ki67+ Tu), which belongs to the other tumor cells." else "",
-        "\n", sep = "")
-  }
-} else say("* none\n")
-none <- setdiff(intersect(key_order, wr$key), hits$key)
-if (length(none))
-  say("* No within-sample association of at least weak size: ", paste(vapply(none, title_of, ""), collapse = "; "), ".\n", sep = "")
-lost <- setdiff(intersect(key_order, unadj_hits$key), hits$key)
-if (lev_w == LEVELS[3] && length(lost))
-  say("* At least weak before, but not after adjustment: ", paste(vapply(lost, title_of, ""), collapse = "; "), ".\n", sep = "")
-say("\n")
-if (has_panel && nrow(imc_w))
-  say("For comparison, the median within-sample &rho; over all pairs of IMC channels is ",
-      paste0(TISSUE_NAME[imc_w$tissue], " ", num(imc_w$raw), ifelse(is.finite(imc_w$adj), paste0(" (adjusted ", num(imc_w$adj), ")"), ""), collapse = ", "),
-      " over all cells",
-      if (tech$within_pos) ": most channels go slightly together in the same cells without any specific link, so a within-sample correlation of this size is no evidence of a biological link." else ".",
-      "\n\n", sep = "")
-
-# ---- across samples ----
-say("**Across samples.** ")
-if (has_panel && nrow(ab_imc)) {
-  say("Within each sample type, the means of the IMC channels ", if (tech$shared) "go up and down together" else "vary",
-      " between samples (median &rho; over all pairs of IMC channels: ", paste(GROUP_NAME[ab_imc$group], num(ab_imc$med), collapse = ", "), ")",
-      if (nrow(ab_if)) paste0(", whereas GD2 (IF) does so ", if (tech$if_lower) "much less" else "to a similar extent",
-                              " (median &rho; with the IMC channels: ", paste(GROUP_NAME[ab_if$group], num(ab_if$med), collapse = ", "), ")") else "",
-      ". ", sep = "")
-  if (tech$shared && tech$if_lower)
-    say("This points to variation of the IMC measurement as a whole (staining, acquisition, scaling of each sample) rather than to biology. ")
-  g_imc <- get_est("GD2_CD34", "all", LEVELS[1]); g_if <- get_est("GD2IF_CD34", "all", LEVELS[1])
-  if (tech$shared && tech$if_lower && is.finite(g_imc) && is.finite(g_if) && g_imc > g_if + 0.2)
-    say("It fits the across-sample correlations of GD2 with CD34 over all samples: &rho; = ", num(g_imc), " with GD2 (IMC) but ",
-        num(g_if), " with GD2 (IF). The IMC measurement of GD2 shares the variation of the CD34 channel, the IF measurement does not. ")
-  tw <- get_est("GD2_GD2IF", "tumor", LEVELS[2]); ta <- get_est("GD2_GD2IF", "all", LEVELS[1])
-  if (is.finite(tw))
-    say("The two GD2 measurements are ", corr_phrase(tw), " within samples (median &rho; = ", num(tw), " over the tumor cells)",
-        if (is.finite(ta)) paste0("; across samples, their means are ", corr_phrase(ta), " (&rho; = ", num(ta), " over all samples)") else "", ". ")
-}
-ra <- by_group(rm_[rm_$level == LEVELS[1] & !is.na(rm_$q) & rm_$q < 0.05, ])
-tum_med <- units %>% group_by(group) %>% summarise(m = median_na(pct_tumor), .groups = "drop")
-if (nrow(ra)) {
-  say("Significant across-sample correlations (q < 0.05)",
-      if (has_panel) "; for two markers, the percentile among the reference pairs of the same samples is given in brackets (see *All marker pairs of the panel*)" else "",
-      ":\n\n", sep = "")
-  few_tumor <- FALSE
-  for (k in intersect(key_order, ra$key)) {
-    h <- by_group(ra[ra$key == k, ]); s <- SPECS[[h$id[1]]]
-    vals <- vapply(seq_len(nrow(h)), function(i) {
-      pc <- NA_real_
-      if (has_panel && s$kind == "pair") {
-        ref <- pa[pa$cells == h$ck[i] & pa$group == h$group[i], ]
-        v <- ref$rho[ref$key == pair_key(s$x, s$y)]
-        if (length(v)) pc <- pctile(v[1], ref$rho[ref$type == pair_type(s$x, s$y)])
-      }
-      tm <- if (s$kind == "pop" && s$y == "pct_tumor" && h$group[i] != "All samples") tum_med$m[tum_med$group == h$group[i]] else NA_real_
-      if (length(tm) && is.finite(tm) && tm < 1) few_tumor <<- TRUE
-      paste0(where(h$group[i]), " ", num(h$estimate[i]),
-             if (is.finite(pc)) paste0(" (", round(pc), "%)") else "",
-             if (length(tm) && is.finite(tm) && tm < 1) paste0(" (tumor cells: median ", formatC(tm, format = "g", digits = 2), "% of the cells)") else "")
-    }, "")
-    say("* **", title_of(k), "**: &rho; ", paste(vals, collapse = "; "), ".\n", sep = "")
+# GD2 (IF)
+gw <- RES$GD2_GD2IF$parts$tumor$w
+if (!is.null(gw) && nrow(gw)) {
+  gt <- gw %>% mutate(tissue = ifelse(group == "PT", "PT", "BM")) %>% group_by(tissue) %>%
+    summarise(m = median(eff), n = n(), .groups = "drop") %>% arrange(match(tissue, c("PT", "BM")))
+  say("* **GD2 (IF) and GD2 (IMC)** correlate within samples over the tumor cells with a median &rho; of ",
+      paste0(num(gt$m), " (", gt$tissue, ")", collapse = " and "), ". ")
+  if (exists("gd2_sep") && all(c("PT", "BM") %in% gd2_sep$tissue)) {
+    sb <- gd2_sep[gd2_sep$tissue == "BM", ]; sp <- gd2_sep[gd2_sep$tissue == "PT", ]
+    if (sb$IF < sb$IMC - 0.2)
+      say("In BM, GD2 (IF) separates the tumor cells from the other cells less well than GD2 (IMC) (median r ", num(sb$IF), " vs ", num(sb$IMC),
+          "; PT ", num(sp$IF), " vs ", num(sp$IMC), "): part of the IF signal in BM does not come from GD2, which limits GD2 (IF) as a reference in BM (see the example images).")
+    else say("Both separate the tumor cells from the other cells similarly in BM (median r IF ", num(sb$IF), ", IMC ", num(sb$IMC), ").")
   }
   say("\n")
-  if (few_tumor) say("Where tumor cells make up less than 1% of the cells, a few misassigned cells can drive a correlation with tumor infiltration.\n\n")
-} else say("No across-sample correlation is significant (q < 0.05).\n\n")
-say("Across-sample correlations of marker means therefore need this reference and are not evidence of biology on their own; the shares of cell types (sections 2&ndash;4) do not depend on the scaling of the signal, but on the annotation.\n\n")
-
-# ---- limitations ----
+}
+# Limitations
 bm_gd2 <- if (exists("gd2neg_tab") && nrow(gd2neg_tab) && "BM" %in% gd2neg_tab$tissue) gd2neg_tab$units[gd2neg_tab$tissue == "BM"] else NA
-if_bg <- if ("GD2_IF" %in% markers) c(bm = median_na(cells$GD2_IF[cells$tissue == "BM" & !cells$is_tumor]),
-                                      pt = median_na(cells$GD2_IF[cells$tissue == "PT" & cells$is_tumor])) else c(bm = NA, pt = NA)
-tum_share <- cells %>% filter(tissue == "BM") %>% group_by(group) %>% summarise(s = 100 * mean(is_tumor), .groups = "drop")
-low_tum <- as.character(tum_share$group[tum_share$s < 1 & !tum_share$group %in% params$sample_is_patient])
-say("**Limitations.**\n\n",
-    "* **Scaling per sample.** Each sample is scaled to its own brightest signal, so marker levels are not comparable between samples, nor between PT (sections) and BM (cytospins). Across-sample results on marker means are the most affected.\n",
-    "* **Membrane markers.** Cells were outlined by their nucleus; GD2, CD34 and CXCR4 are measured in a one-pixel rim around it, which also picks up signal of neighboring cells (in PT, for example, CD34 of blood vessels).\n",
-    if (all(is.finite(if_bg)) && if_bg[["bm"]] >= 0.5 * if_bg[["pt"]])
-      sprintf("* **GD2 (IF) background.** The non-tumor cells of BM have a median GD2 (IF) value of %s, compared with %s for the tumor cells of PT. This suggests that the IF signal of GD2-negative cells is largely background, which the scaling of each sample stretches (see Marker values); GD2 (IF) levels therefore say little about GD2 outside tumor-rich samples.\n",
-              fmt_est(if_bg[["bm"]]), fmt_est(if_bg[["pt"]])) else "",
-    "* **Annotation.** The cell types are mutually exclusive clusters, defined on marker profiles that include some of the studied markers; a subtype is compared with the other tumor cells, which include the other subtypes.\n",
-    if (is.finite(bm_gd2) || length(low_tum))
-      paste0("* **Few samples or cells.** ",
-             if (is.finite(bm_gd2)) sprintf("The within-sample results for GD2neg Tu in BM rest on %d samples. ", bm_gd2) else "",
-             if (length(low_tum)) paste0("In ", and_list(GROUP_NAME[low_tum]),
-                                         ", less than 1% of the cells are tumor cells, so tumor-cell results there are missing or rest on very few samples.") else "",
-             "\n") else "",
-    "* **Exploratory.** Many tests, chosen after a first look at the data; samples of the same patient in different sample types are treated as independent. The results describe associations, not causes, and need confirmation in independent samples.\n\n", sep = "")
-cat(paste(buf, collapse = ""))
+say("* **Limitations:** each sample is scaled on its own, so marker levels compare only approximately between samples, and between PT (sections) and BM (cytospins); ",
+    "membrane markers are measured in a rim around the nucleus that also catches neighboring cells",
+    if (length(low_tum)) paste0("; in ", and_list(GROUP_NAME[low_tum]), ", tumor cells are less than 1% of the cells") else "",
+    if (is.finite(bm_gd2)) paste0("; within-sample results for GD2neg Tu in BM rest on ", bm_gd2, " samples") else "",
+    ". Many tests, exploratory: the results describe associations, not causes, and need confirmation in independent samples.\n\n")
+flush_say()
 ```
 
 ```{r session-info, include = FALSE}
