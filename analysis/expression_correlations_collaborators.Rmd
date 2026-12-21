@@ -699,8 +699,7 @@ SPECS <- c(list(
   pop("HSPC_inf",   2, "HSPC",   "pct_tumor")),
   unlist(lapply(CT_PAIRS, function(cp) {
     hspc_gd2 <- cp[1] == "HSPC" && cp[2] == "GD2"     # GD2 is a tumor marker: HSPC share vs GD2 of all cells
-    list(pop(paste0(cp[1], "_", cp[2]), 3, cp[1], cp[2], y_cells = if (hspc_gd2) "all" else POPS[[cp[1]]]$ref,
-             within = !hspc_gd2))
+    list(pop(paste0(cp[1], "_", cp[2]), 3, cp[1], cp[2], y_cells = if (hspc_gd2) "all" else POPS[[cp[1]]]$ref))
   }), recursive = FALSE))
 names(SPECS) <- vapply(SPECS, `[[`, "", "id")
 
@@ -1266,7 +1265,7 @@ emit_spec("HSPC_inf")
 
 ## Cell type&ndash;marker correlation
 
-For each cell type and marker: at the sample level, the share of the cell type against the mean of the marker over the tumor cells (GD2neg Tu, Ki67+ Tu) or the non-tumor cells (HSPCs); at the cell level, the share of cells positive for the marker in the cell type against the other cells of the sample. GD2 is a tumor marker: for HSPCs, it is compared with GD2 over all cells, and not at the cell level.
+For each cell type and marker: at the sample level, the share of the cell type against the mean of the marker over the tumor cells (GD2neg Tu, Ki67+ Tu) or the non-tumor cells (HSPCs); at the cell level, the share of cells positive for the marker in the cell type against the other cells of the sample. GD2 is a tumor marker, not expected on HSPCs: at the sample level, the share of HSPCs is compared with GD2 over all cells; at the cell level, GD2+ HSPCs point to signal of neighboring tumor cells caught in the rim around the nucleus, or to tumor cells among the HSPCs.
 
 ```{r results-celltypes, results = "asis"}
 for (cp in CT_PAIRS) emit_ct(cp[1], cp[2])
@@ -1420,6 +1419,11 @@ cd34 <- results[results$key == "GD2neg_CD34 tumor" & results$level == LEVELS[4] 
 if (nrow(cd34) && is.finite(cd34$estimate) && (is.na(cd34$q) || cd34$q >= 0.05 || cd34$estimate < log2(1.25)))
   say(" GD2neg Tu cells are not clearly more often CD34+ than the other tumor cells (median odds ratio ", fmt_or(cd34$estimate),
       "), which argues against HSPCs among them.")
+hg <- results[results$key == "HSPC_GD2 nontumor" & results$level == LEVELS[4] & is.finite(results$estimate) & !is.na(results$q) & results$q < 0.05, ]
+if (nrow(hg) && all(hg$estimate > 0))
+  say(" HSPCs are more often GD2+ than the other non-tumor cells (", paste0(where(hg$group), " ", fmt_or(hg$estimate), collapse = ", "),
+      "): GD2 is not expected on HSPCs, so this most likely reflects signal of neighboring tumor cells caught in the rim around the nucleus, ",
+      "or tumor cells among the HSPCs; other markers measured in HSPCs may be affected in the same way.")
 say(if (nrow(a3)) paste0(" At the sample level: ", list_rows(a3), ".") else " At the sample level, no significant correlation.", "\n")
 # Cell and sample level in general
 c_tests <- results[results$section > 0 & results$level == LEVELS[4] & !is.na(results$p), ]
