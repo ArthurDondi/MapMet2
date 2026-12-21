@@ -89,6 +89,10 @@ ALL_GROUPS  <- c("PT", BM_GROUPS)
 GROUP_COL   <- c(PT = "#3F007D", COL_TIMEPOINT[BM_GROUPS])                       # PT: dark purple
 GROUP_SHAPE <- c(PT = 17, setNames(rep(16, length(BM_GROUPS)), BM_GROUPS))      # PT: triangles
 GROUP_NAME  <- c(PT = "PT", setNames(paste("BM", BM_GROUPS), BM_GROUPS))
+# Sets of samples tested: all samples, PT, all BM sample types pooled, each BM sample type
+SET_ORDER   <- c("All samples", "PT", "All BM", BM_GROUPS)
+set_name    <- function(g) { g <- as.character(g)
+  ifelse(g == "All samples", "All samples", ifelse(g == "All BM", "All BM samples", GROUP_NAME[g])) }
 GROUP_DESC  <- c(PT = "primary tumor", control = "bone marrow without neuroblastoma",
                  DE = "bone marrow at diagnosis", T1 = "bone marrow during treatment, timepoint 1",
                  T2 = "bone marrow during treatment, timepoint 2", REL = "bone marrow at relapse")
@@ -432,11 +436,15 @@ coexpr_units <- function(cs) {
   if (nrow(u) < 3) NULL else u
 }
 
-# All samples, then each sample type (only one sample type: that type)
+# All samples, PT, all BM sample types pooled (with PT and at least two BM sample
+# types), then each BM sample type; only one sample type: that type
 group_sets <- function(d) {
   d$group <- droplevels(factor(d$group, levels = groups))
   if (nlevels(d$group) == 1) return(setNames(list(d), levels(d$group)))
-  c(list(`All samples` = d), split(d, d$group))
+  bm <- intersect(levels(d$group), BM_GROUPS)
+  sets <- c(list(`All samples` = d), split(d, d$group))
+  if ("PT" %in% levels(d$group) && length(bm) >= 2) sets[["All BM"]] <- d[d$group %in% bm, ]
+  sets[intersect(SET_ORDER, names(sets))]
 }
 test_across <- function(u) {
   sets <- group_sets(u)
@@ -467,15 +475,19 @@ if (!is.null(pt_tp))
   GROUP_DESC["PT"] <- if (identical(names(pt_tp), "DE")) "primary tumor at diagnosis" else
     paste0("primary tumor (", paste(names(pt_tp), pt_tp, sep = ": ", collapse = ", "), ")")
 own_id <- is.na(cells$patient) | cells$patient == "" | cells$group %in% params$sample_is_patient
-ov_tab <- cells %>% mutate(person = ifelse(own_id, sample, patient)) %>% group_by(group) %>%
-  summarise(Patients = n_distinct(person), Samples = n_distinct(sample), Images = n_distinct(roi), Cells = n(),
-            Tumor = sum(is_tumor), GD2neg = sum(GD2neg), Ki67Tu = sum(Ki67Tu), HSPC = sum(HSPC),
-            .groups = "drop")
+ov_sum <- function(d) summarise(d, Patients = n_distinct(person), Samples = n_distinct(sample), Images = n_distinct(roi), Cells = n(),
+                                 Tumor = sum(is_tumor), GD2neg = sum(GD2neg), Ki67Tu = sum(Ki67Tu), HSPC = sum(HSPC), .groups = "drop")
+ov_cells <- cells %>% mutate(person = ifelse(own_id, sample, patient))
+ov_tab <- ov_cells %>% group_by(group) %>% ov_sum() %>% mutate(group = as.character(group))
+# all BM sample types together (a patient sampled at several timepoints counts once)
+if (sum(ov_tab$group %in% BM_GROUPS) >= 2)
+  ov_tab <- bind_rows(ov_tab, ov_cells %>% filter(group %in% BM_GROUPS) %>% ov_sum() %>% mutate(group = "All BM"))
+ov_tab <- ov_tab[order(match(ov_tab$group, SET_ORDER)), ]
 for (v in c("Patients", "Samples", "Images", "Cells", "Tumor")) ov_tab[[v]] <- fmt_n(ov_tab[[v]])
 for (p in names(POPS))
-  ov_tab[[p]] <- ifelse(tissue_of(ov_tab$group) %in% pop_tissues(p), fmt_n(ov_tab[[p]]), "&ndash;")
-ov_tab <- ov_tab %>% mutate(Description = GROUP_DESC[as.character(group)],
-                            group = GROUP_NAME[as.character(group)]) %>%
+  ov_tab[[p]] <- ifelse(ifelse(ov_tab$group == "All BM", "BM", tissue_of(ov_tab$group)) %in% pop_tissues(p), fmt_n(ov_tab[[p]]), "&ndash;")
+ov_tab <- ov_tab %>% mutate(Description = ifelse(group == "All BM", "all bone-marrow sample types together", GROUP_DESC[group]),
+                            group = set_name(group)) %>%
   select(group, Description, everything())
 knitr::kable(ov_tab, align = c("l", "l", rep("r", ncol(ov_tab) - 2)),
              col.names = c("Sample type", "Description", "Patients", "Samples", "Images", "Cells",
@@ -675,7 +687,7 @@ if (!is.null(p_dist)) {
 * **Sample level (across samples):** one value per sample (the mean of a marker over the cells of a compartment, or the share of a cell type) and Spearman's &rho; between the samples. Plots: one dot per sample, logarithmic axes (0 on a short linear stretch), a straight-line fit with 95% band as a guide; left all samples, right each sample type with its own axes. *Why:* this is the level at which samples and patients are compared (do samples with more of one have more of the other?). Spearman's &rho; uses ranks: it needs no normal distribution, is robust to outliers and to the skewed marker values, and captures any monotonic relation, not only a straight line.
 * **Cell level (positive cells):** a cell is positive for a marker above the lowest `r round(100 * params$pos_quantile)`% of the non-zero values of the marker in its tissue (the threshold of the marker profiles, computed over all cells of the tissue). In each sample, a 2 &times; 2 table: for a marker pair, the cells positive or negative for each marker; for a cell type, the cells of the type or the other cells of its compartment, positive or negative for the marker. From it, the shares of positive cells and the odds ratio (1: no association; 2: twice the odds of being positive). The log odds ratios of the samples are tested against 0 (Wilcoxon signed-rank test), so that samples, not cells, are the units ([Zimmerman et al. 2021](https://doi.org/10.1038/s41467-021-21038-1)). A sample needs at least `r params$min_cells_group` cells in each row and column of the table. Marker pairs have two controls. Positive: `r if (length(ref_markers) == 2) paste0(REF_LABEL[[ref_markers[1]]], " and ", REF_LABEL[[ref_markers[2]]], ", two markers expressed together by the same cells (leukocytes carry both), over all cells") else "none (the markers are not in the panel)"`. Negative: the same odds ratio for every pair of channels of the panel, its median per sample; most of these pairs are unrelated, so it shows how much co-expression the signal shared by all channels gives (cell size, segmentation, neighboring cells). *Why:* this asks directly whether a cell that expresses one marker also expresses the other, or whether the cells of a type express the marker more often; it is not driven by differences of signal between samples, and the odds ratio does not depend on how frequent each marker is. The price is a threshold. Cells of one sample are not independent, so testing cells would overstate the evidence; the Wilcoxon test on one value per sample avoids this and needs no normal distribution.
 * **Effect size:** |&rho;| below 0.1 is negligible, 0.1&ndash;0.3 weak, 0.3&ndash;0.5 moderate, 0.5 or more strong (Cohen, *Statistical Power Analysis for the Behavioral Sciences*, 2nd ed., 1988). Odds ratios have no such standard scale; here, an odds ratio of 2 or more (or 1/2 or less) is called clear. With thousands of cells and dozens of samples, small but consistent effects become significant.
-* **Units:** a sample needs at least `r params$min_cells` cells in the compartment, a cell type at least `r params$min_cells_group` cells (and as many other cells), a test at least `r params$min_samples` samples.`r if (isTRUE(params$average_per_patient)) " Samples of one patient and sample type are averaged." else ""` &ldquo;All samples&rdquo; pools PT and the BM sample types and can be driven by the differences between them. **q**: p-value adjusted over all tests of the Results (Benjamini&ndash;Hochberg); q < 0.05 in bold. *Why:* with many tests, some p-values are small by chance; q controls the expected share of false positives among the significant results.
+* **Units:** a sample needs at least `r params$min_cells` cells in the compartment, a cell type at least `r params$min_cells_group` cells (and as many other cells), a test at least `r params$min_samples` samples.`r if (isTRUE(params$average_per_patient)) " Samples of one patient and sample type are averaged." else ""` &ldquo;All samples&rdquo; pools PT and the BM sample types and can be driven by the differences between them; &ldquo;All BM&rdquo; pools the BM sample types (shown when PT and at least two BM sample types are present). **q**: p-value adjusted over all tests of the Results (Benjamini&ndash;Hochberg); q < 0.05 in bold. *Why:* with many tests, some p-values are small by chance; q controls the expected share of false positives among the significant results.
 
 ```{r comparisons}
 pair <- function(id, x, y, x_name = MARKER_LABEL[[x]], title = paste(x_name, "vs", MARKER_LABEL[[y]]), section = 1)
@@ -850,22 +862,26 @@ scatter_fig <- function(part, s) {
     log_axis(u$x, "x", pct_x) + log_axis(u$y, "y", pct_y) + legend_scales(levels(u$group)) +
     labs(x = axis_label(s, part$xv), y = axis_label(s, part$yv)) + theme_report
   a <- sa[1, ]   # all samples, or the only sample type
-  a_name <- if (a$group == "All samples") "All samples" else GROUP_NAME[[a$group]]
+  a_name <- set_name(a$group)
   p_all <- base + labs(title = "Across samples", subtitle = paste0(a_name, ": ", stat_text(a$n, a$estimate, a$p)))
   if (nlevels(u$group) < 2) return(list(p = p_all, w = 6.2))
   g <- sa[sa$group != "All samples", ]
-  strips <- setNames(paste0(GROUP_NAME[g$group], "\n", stat_text(g$n, g$estimate, g$p)), g$group)
-  p_g <- base + facet_wrap(~ group, ncol = 3, scales = "free", labeller = as_labeller(strips)) +
+  strips <- setNames(paste0(set_name(g$group), "\n", sub(", n = ", "\nn = ", stat_text(g$n, g$estimate, g$p), fixed = TRUE)), g$group)
+  # one panel per sample type, and all BM sample types pooled
+  uf <- mutate(u, facet = as.character(group))
+  if ("All BM" %in% g$group) uf <- bind_rows(uf, mutate(u[u$group %in% BM_GROUPS, ], facet = "All BM"))
+  uf$facet <- factor(uf$facet, levels = intersect(SET_ORDER, g$group))
+  p_g <- (base %+% uf) + facet_wrap(~ facet, ncol = ceiling(nlevels(uf$facet) / 2), scales = "free", labeller = as_labeller(strips)) +
     labs(title = "Across samples, by sample type", y = NULL) +
     theme(legend.position = "none", strip.text = element_text(size = 8.5, hjust = 0))
-  list(p = p_all + p_g + plot_layout(widths = c(1, 1.75)), w = 12.5)
+  list(p = p_all + p_g + plot_layout(widths = c(1, if (nlevels(uf$facet) > 6) 2.3 else 1.75)), w = 12.5)
 }
 
 bold_q <- function(q) ifelse(!is.na(q) & q < 0.05, paste0("<b>", fmt_p(q), "</b>"), fmt_p(q))
 stat_table <- function(part, s) {
   a <- results[results$key == part$key & results$level == LEVELS[1], ]
-  grp <- intersect(c("All samples", ALL_GROUPS), a$group); ia <- match(grp, a$group)
-  tab <- data.frame(g = ifelse(grp == "All samples", "All samples", GROUP_NAME[grp]),
+  grp <- intersect(SET_ORDER, a$group); ia <- match(grp, a$group)
+  tab <- data.frame(g = set_name(grp),
                     n1 = a$n[ia], e1 = fmt_est(a$estimate[ia]), p1 = fmt_p(a$p[ia]), q1 = bold_q(a$q[ia]))
   html_table(tab, col.names = c("Samples", "n", "&rho;", "p", "q"), head = '<th></th><th colspan="4" style="text-align:center">Across samples</th>')
 }
@@ -886,7 +902,7 @@ coexpr_fig <- function(part, s) {
     bind_rows(lapply(intersect(names(xs), names(sets)), function(g) mutate(xs[[g]][, c("group", "eff")], set = g, pair = pair))) }
   is_pop <- s$kind == "pop"
   d <- bind_rows(pick(co, "study"), if (!is_pop) pick(null_co[[part$ck]], "null"), if (!is_pop) pick(ref_co, "reference"))
-  d$set <- factor(d$set, levels = intersect(c("All samples", ALL_GROUPS), names(sets)))
+  d$set <- factor(d$set, levels = intersect(SET_ORDER, names(sets)))
   n_of <- vapply(levels(d$set), function(g) sum(d$set == g & d$pair == "study"), 1L)
   x_lab <- paste0(ifelse(levels(d$set) == "All samples", "All", levels(d$set)), "\nn = ", n_of)
   pair_lab <- c(study = paste(s$x_name, "&", s$y_name),
@@ -923,11 +939,11 @@ coexpr_fig <- function(part, s) {
 }
 coexpr_table <- function(part, s) {
   r <- results[results$key == part$key & results$level == LEVELS[4], ]
-  co <- part$co; sets <- group_sets(co); g <- intersect(c("All samples", ALL_GROUPS), names(sets))
+  co <- part$co; sets <- group_sets(co); g <- intersect(SET_ORDER, names(sets))
   ref_med <- function(x) { if (is.null(x)) return(rep("", length(g))); xs <- group_sets(x)
     vapply(g, function(k) if (!is.null(xs[[k]])) fmt_or(median(xs[[k]]$eff)) else "", "") }
   med <- function(v) fmt_pct(median(v))
-  tab <- data.frame(Samples = ifelse(g == "All samples", "All samples", GROUP_NAME[g]),
+  tab <- data.frame(Samples = set_name(g),
                     n = vapply(g, function(k) nrow(sets[[k]]), 1L),
                     a1 = vapply(g, function(k) med(sets[[k]]$y_in_xpos), ""), a2 = vapply(g, function(k) med(sets[[k]]$y_in_xneg), ""),
                     b1 = vapply(g, function(k) med(sets[[k]]$x_in_ypos), ""), b2 = vapply(g, function(k) med(sets[[k]]$x_in_yneg), ""),
@@ -1015,12 +1031,12 @@ emit_pair <- function(id) {
 }
 # Text helpers
 key_order <- unique(results$key)
-where <- function(g) ifelse(g == "All samples", "all samples", GROUP_NAME[as.character(g)])
+where <- function(g) { g <- as.character(g); ifelse(g == "All samples", "all samples", ifelse(g == "All BM", "all BM samples", GROUP_NAME[g])) }
 and_list <- function(x) if (length(x) < 2) x else paste(paste(x[-length(x)], collapse = ", "), "and", x[length(x)])
 sig_rows <- function(sec, lv, min_est = 0) {
   r <- results[results$section %in% sec & results$level == lv & !is.na(results$q) & results$q < 0.05, ]
   if (lv != LEVELS[3]) r <- r[is.finite(r$estimate) & abs(r$estimate) >= min_est, ]
-  r[order(match(r$key, key_order), match(as.character(r$group), c("All samples", ALL_GROUPS))), ]
+  r[order(match(r$key, key_order), match(as.character(r$group), SET_ORDER)), ]
 }
 n_tests <- function(sec, lv) sum(results$section %in% sec & results$level == lv & !is.na(results$p))
 # What a result means (direction of the estimates of one test)
@@ -1062,7 +1078,7 @@ size_word <- function(e) as.character(cut(abs(e), c(-Inf, 0.1, 0.3, 0.5, Inf), c
 part_summary <- function(part, s) {
   all_r <- results[results$key == part$key & results$level == LEVELS[1], ]
   a <- all_r[!is.na(all_r$q) & all_r$q < 0.05 & is.finite(all_r$estimate), ]
-  pooled <- if (nrow(a) && all(a$group == "All samples") && length(unique(all_r$group)) > 2) ", only when all sample types are pooled" else ""
+  pooled <- if (nrow(a) && all(a$group %in% c("All samples", "All BM")) && length(unique(all_r$group)) > 2) ", only when sample types are pooled" else ""
   paste0("**In short:** ", if (nrow(a)) paste0("across samples, ", paste0(where(a$group), " &rho; = ", num(a$estimate), " (", size_word(a$estimate), ")", collapse = ", "),
                                                pooled, ": ", meaning(a)) else "no significant correlation across samples", ".\n\n")
 }
@@ -1165,7 +1181,7 @@ if (has_panel) {
     d <- pa[pa$cells == ck & is.finite(pa$rho), ]
     if (!nrow(d)) next
     cat("### ", upper_first(CELLS_LABEL[[ck]]), "\n\n", sep = "")
-    sets <- intersect(c("All samples", ALL_GROUPS), unique(d$group))
+    sets <- intersect(SET_ORDER, unique(d$group))
     n_set <- distinct(d, group, n)
     lab <- paste0(ifelse(sets == "All samples", "All", sets), "\nn = ", n_set$n[match(sets, n_set$group)])
     d$x <- match(d$group, sets)
@@ -1184,7 +1200,7 @@ if (has_panel) {
       theme_report
     emit_plot(p, 0.9 * length(sets) + 3, 4.2, paste0("panel_pairs_across_", ck))
     # where the reference lies, and where the study pairs lie in it (sample types only)
-    ref <- d %>% filter(group != "All samples") %>% group_by(group) %>% summarise(m = median(rho), .groups = "drop") %>%
+    ref <- d %>% filter(!group %in% c("All samples", "All BM")) %>% group_by(group) %>% summarise(m = median(rho), .groups = "drop") %>%
       arrange(match(group, ALL_GROUPS))
     stp <- st[st$group != "All samples" & !grepl("positive control", st$name), ]
     stp$pc <- vapply(seq_len(nrow(stp)), function(i) pctile(stp$rho[i], d$rho[d$group == stp$group[i]]), 1)
@@ -1196,7 +1212,7 @@ if (has_panel) {
           if (nrow(stp) && any(is.finite(stp$pc))) paste0("The study pairs lie at a median percentile of ", round(median(stp$pc, na.rm = TRUE)),
             "% of their reference; ", sum(stp$pc >= 90, na.rm = TRUE), " of ", sum(is.finite(stp$pc)),
             if (sum(stp$pc >= 90, na.rm = TRUE) == 1) " is" else " are", " above the 90th percentile",
-            if (any(stp$pc >= 90, na.rm = TRUE)) paste0(" (", paste0(gsub("\u2013", "&ndash;", as.character(stp$name[which(stp$pc >= 90)]), fixed = TRUE), ", ", GROUP_NAME[stp$group[which(stp$pc >= 90)]], collapse = "; "), ")") else "",
+            if (any(stp$pc >= 90, na.rm = TRUE)) paste0(" (", paste0(gsub("\u2013", "&ndash;", as.character(stp$name[which(stp$pc >= 90)]), fixed = TRUE), ", ", set_name(stp$group[which(stp$pc >= 90)]), collapse = "; "), ")") else "",
             ".") else "", "\n\n", sep = "")
     }
   }
@@ -1275,7 +1291,7 @@ for (cp in CT_PAIRS) emit_ct(cp[1], cp[2])
 
 ```{r overview-setup}
 ov_all <- results %>% filter(section > 0, level != LEVELS[3], is.finite(estimate)) %>%
-  mutate(col = factor(ifelse(group == "All samples", "All", as.character(group)), levels = c("All", ALL_GROUPS)),
+  mutate(col = factor(ifelse(group == "All samples", "All", as.character(group)), levels = c("All", "PT", "All BM", BM_GROUPS)),
          size = ifelse(is.na(q), 0, pmin(-log10(q), 4)), sig = !is.na(q) & q < 0.05)
 ov_plot <- function(d, title, fill_name) {
   d$col <- droplevels(d$col)
@@ -1435,7 +1451,7 @@ say("* **Effect sizes:** at the cell level, ", nrow(c_sig), " of ", nrow(c_tests
     else "but none reaches an odds ratio of 2 (or 1/2): with this many cells and samples, significance mostly reflects consistency, not strength.",
     "\n")
 if (has_panel) {
-  ab <- pa %>% filter(cells == "all", group != "All samples") %>% group_by(group) %>%
+  ab <- pa %>% filter(cells == "all", !group %in% c("All samples", "All BM")) %>% group_by(group) %>%
     summarise(med = median_na(rho), .groups = "drop") %>% arrange(match(group, ALL_GROUPS))
   if (nrow(ab))
     say("* **Across samples**, unrelated pairs of channels correlate with a median &rho; of ", num(min(ab$med)), " to ", num(max(ab$med)),

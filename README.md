@@ -216,8 +216,8 @@ of MapMetSC's annotated object. Sections:
 * **Conclusions** (data-driven): per question, effect sizes, the
   across-sample caveat, limitations.
 
-Every comparison is analysed on all samples together and then per sample type
-(PT, BM control, DE, T1, T2, REL): **sample level** (one value per sample:
+Every comparison is analysed on all samples together, on all BM sample types
+together (All BM) and per sample type (PT, BM control, DE, T1, T2, REL): **sample level** (one value per sample:
 marker mean or cell-type share; Spearman) and **cell level** (cells positive
 above the `pos_quantile` of the non-zero values of a marker in the tissue;
 per-sample odds ratio of a 2 x 2 table: for a marker pair, positive for each
