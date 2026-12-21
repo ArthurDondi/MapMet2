@@ -208,8 +208,8 @@ of MapMetSC's annotated object. Sections:
   tumor cells; listed in the left menu), *HSPCs and tumor infiltration* (share
   of HSPCs vs the share of tumor cells) and *cell type–marker* (GD2neg Tu vs
   CD34, Ki67, CXCR4; Ki67+ Tu (PT) vs GD2, CD34, CXCR4; HSPCs (BM) vs GD2,
-  Ki67, CXCR4; sample level, then cell level: the marker in the cell type vs
-  the other cells of its compartment); then an overview (plots per section,
+  Ki67, CXCR4; sample level, then cell level: the share of cells positive for
+  the marker in the cell type vs the other cells of its compartment); then an overview (plots per section,
   with short data-driven texts). Each section states what is expected; each
   comparison and technical check ends with a short data-driven summary ("In
   short").
@@ -218,21 +218,20 @@ of MapMetSC's annotated object. Sections:
 
 Every comparison is analysed on all samples together and then per sample type
 (PT, BM control, DE, T1, T2, REL): **sample level** (one value per sample:
-marker mean or cell-type share; Spearman) and **cell level**: for a cell type,
-the per-sample rank-biserial r of a marker in the cell type vs the other cells
-of its compartment; for a marker pair, the **co-expression in cells** (cells
-positive above the `pos_quantile` of the non-zero values of a marker in the
-tissue; per-sample odds ratio of the 2 x 2 table); both tested with the
-Wilcoxon signed-rank test over samples. Controls of the co-expression:
+marker mean or cell-type share; Spearman) and **cell level** (cells positive
+above the `pos_quantile` of the non-zero values of a marker in the tissue;
+per-sample odds ratio of a 2 x 2 table: for a marker pair, positive for each
+marker (co-expression in cells); for a cell type, the cell type vs the other
+cells of its compartment, positive for the marker; Wilcoxon signed-rank test
+over samples). Controls of the co-expression:
 positive, the pair `reference_pair` (HLA-ABC and CD45) over all cells;
 negative, the median odds ratio over all pairs of panel channels per sample.
 Tables `coexpression_in_cells.csv`, `positivity_thresholds.csv`. The Methods give the reason for each test. Samples of the same patient and sample type are
 averaged (samples of the types in `sample_is_patient`, which have no patient
 identifier, count as one person each); q-values are Benjamini-Hochberg over all
 tests of the Results. Cell types are the annotated ones (labels set in the YAML
-`params`), not marker thresholds. An adjustment of the within-sample estimates
-for nuclear area (`area_column`) and DNA (`dna_channel`) is only summarised in
-the technical checks (`within_sample_adjustment.csv`).
+`params`), not marker thresholds. The correlation of the markers with nuclear
+area (`area_column`) and DNA (`dna_channel`) is shown in the technical checks.
 
 Render it on SLURM once step 4 has run (shortq; same path defaults and
 overrides as `run_mapmet2_slurm.sh`; report parameters via `MAPMET2_EC_PARAMS`,
@@ -250,8 +249,8 @@ The script knits a copy of the Rmd outside `analysis/` as a plain
 pipeline steps, and the PT object from `MAPMET2_PT_SPE` (default:
 `MAPMET2_REFERENCE`, MapMetSC's annotated object; empty or missing leaves the
 PT out). Figures go to `<output>/plots/expression_correlations/`, tables
-(`per_sample_values.csv`, `within_sample_correlations.csv`,
-`summary_all_tests.csv`, `within_sample_adjustment.csv`,
+(`per_sample_values.csv`, `summary_all_tests.csv`,
+`coexpression_in_cells.csv`, `positivity_thresholds.csv`,
 `panel_pairs_within_samples.csv`, `panel_pairs_across_samples.csv`,
 `markers_vs_area_dna.csv`) to `<output>/tables/expression_correlations/`.
 
