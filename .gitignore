@@ -9,6 +9,8 @@ analysis/*png
 analysis/*html
 analysis/*_cache
 analysis/site_libs
+docs/expression_correlations_collaborators.html
+docs/GD2_Ki67_CD34_CXCR4_report.html
 docker_command.txt
 # Built Apptainer/Singularity images (can be several GB)
 *.sif

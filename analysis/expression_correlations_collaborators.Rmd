@@ -141,13 +141,24 @@ theme_report <- theme_classic(base_size = 10) +
 if (packageVersion("ggplot2") < "3.5.0") theme_report <- theme_report + theme(legend.text.align = 0)
 ```
 
-# Questions
+# Context
 
-Four markers measured by imaging mass cytometry (IMC) in neuroblastoma primary tumors (PT) and bone marrow (BM): **GD2** (tumor marker, target of anti-GD2 immunotherapy), **Ki67** (proliferation), **CD34** (hematopoietic stem and progenitor cells, HSPCs) and **CXCR4** (chemokine receptor that keeps cells in the bone marrow).
+In this report we focus on the expression of four markers measured by imaging mass cytometry (IMC) in our neuroblastoma cohort, including primary tumors (PT) and bone marrow (BM) samples: 
+* **GD2** (tumor marker, target of anti-GD2 immunotherapy), 
+* **Ki67** (proliferation), 
+* **CD34** (hematopoietic stem and progenitor cells, HSPCs)
+* **CXCR4** (chemokine receptor that keeps cells in the bone marrow).
 
-* **Marker&ndash;marker:** are GD2 and Ki67, GD2 and CD34, CD34 and Ki67, and CD34 and CXCR4 expressed together?
+BM and PT samples were analysed and annotated separately, resulting in 20 and 23 cell types respectively. Among those, we focused on:
+* **GD2neg Tu**: Tumor cells with low (BM) to no (PT) GD2 expression (see **Samples and data** below)
+* **Ki67+ Tu**: Tumor cells with high Ki67 expression (PT only)
+* **HSPCs**: Hematopoietic stem progenitor cells, defined as the CD34+ cluster (BM only)
+
+We try to answer the following questions:
+
+* **Marker&ndash;marker:** are GD2 and Ki67, GD2 and CD34, CD34 and Ki67, and CD34 and CXCR4 expressed together on the image level?
 * **Cell type&ndash;infiltration:** do the shares of GD2-negative tumor cells (GD2neg Tu), proliferating tumor cells (Ki67+ Tu) and HSPCs follow the tumor infiltration?
-* **Cell type&ndash;marker:** do these cell types differ from the other cells in GD2, CD34, Ki67 and CXCR4, and how much of these markers do they express?
+* **Cell type&ndash;marker:** do these cell types differ from the other cells in GD2, CD34, Ki67 and CXCR4 expression, and how much of these markers do they express?
 
 ```{r read-data}
 resolve_channel <- function(name, rn) {
