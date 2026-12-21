@@ -213,7 +213,7 @@ of MapMetSC's annotated object. Sections:
   with short data-driven texts). Each section states what is expected; each
   comparison and technical check ends with a short data-driven summary ("In
   short").
-* **Conclusions** (data-driven, few numbers): the technical checks (shared
+* **Conclusions** (plain text in the Rmd, written from the results; check it after each run): the technical checks (shared
   signal between samples and in cells), then one answer per question: which
   marker pairs are co-expressed clearly beyond the negative control in which
   tissue (CD34 marks HSPCs in BM, mainly endothelial cells in PT), whether the
