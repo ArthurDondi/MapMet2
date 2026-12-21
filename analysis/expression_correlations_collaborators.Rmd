@@ -245,9 +245,10 @@ panel_stats <- function(obj, a, d, ch) {
 }
 
 # Marker profiles of one object: for each group of cells (the studied cell types,
-# the other tumor cells, the other cells by metacluster) and each channel, the
-# mean log1p value over all its cells (zeros included) and the share of cells above the
-# lowest 20% of the non-zero values of the channel in the tissue
+# the other tumor cells, the other cells by metacluster) and each channel, as in the
+# phenotyping bubble plots (code/bubbleplot.R): the median log1p value of its cells
+# with signal (> 0) and the share of cells above the lowest 20% of the non-zero
+# values of the channel in the tissue
 profile_stats <- function(obj, a, d, ch, tissue) {
   cd <- colData(obj); rn <- rownames(obj)
   pch <- rn[grepl("_mean$", rn) & !grepl(params$profile_exclude, rn)]
@@ -270,7 +271,7 @@ profile_stats <- function(obj, a, d, ch, tissue) {
     data.frame(tissue = tissue, group = names(idx), n = lengths(idx),
                tumor = vapply(idx, function(i) mean(d$is_tumor[i]) >= 0.5, TRUE),
                marker = lab[j], study = pch[j] %in% ch,
-               level = vapply(idx, function(i) { s <- v[i]; s <- s[is.finite(s)]; if (length(s)) mean(log1p(s)) else 0 }, 1),
+               level = vapply(idx, function(i) { s <- v[i]; s <- s[is.finite(s) & s > 0]; if (length(s)) median(log1p(s)) else 0 }, 1),
                pct = vapply(idx, function(i) 100 * mean(is.finite(v[i]) & v[i] > thr), 1))
   }))
 }
@@ -578,7 +579,7 @@ flush_say()
 
 ### By cell type
 
-All markers used to annotate the cell types, in the cell types studied in this report (bold) and in the other cells, grouped by their broad cell lineage (*other tumor cells*: the tumor cells outside the studied types), in PT and in BM (all BM sample types together). **Color**: the mean value of the marker over all cells of a group (cells without signal included), scaled per marker from the lowest (0) to the highest (1) group of the tissue (PT and BM each on their own). **Size**: the share of cells with signal, i.e. above the lowest 20% of the non-zero values of the marker in the tissue. The four markers of this report are at the top; the number of cells is given in brackets.
+All markers used to annotate the cell types, in the cell types studied in this report (bold) and in the other cells, grouped by their broad cell lineage (*other tumor cells*: the tumor cells outside the studied types), in PT and in BM (all BM sample types together). **Color**: the median value of the marker over the cells of a group that have signal, scaled per marker from the lowest (0) to the highest (1) group of the tissue (PT and BM each on their own), as in the phenotyping bubble plots. **Size**: the share of cells with signal, i.e. above the lowest 20% of the non-zero values of the marker in the tissue. The four markers of this report are at the top; the number of cells is given in brackets.
 
 ```{r profiles-celltype, results = "asis"}
 prof_markers <- intersect(c("GD2", "CD34", "Ki67", "CXCR4"), markers)
