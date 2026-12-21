@@ -213,8 +213,12 @@ of MapMetSC's annotated object. Sections:
   with short data-driven texts). Each section states what is expected; each
   comparison and technical check ends with a short data-driven summary ("In
   short").
-* **Conclusions** (data-driven): per question, effect sizes, the
-  across-sample caveat, limitations.
+* **Conclusions** (data-driven, few numbers): the technical checks (shared
+  signal between samples and in cells), then one answer per question: which
+  marker pairs are co-expressed clearly beyond the negative control in which
+  tissue (CD34 marks HSPCs in BM, mainly endothelial cells in PT), whether the
+  HSPC share follows the infiltration (sample types with hardly any tumor cells
+  flagged), how the cell types differ; limitations.
 
 Every comparison is analysed on all samples together, on all BM sample types
 together (All BM) and per sample type (PT, BM control, DE, T1, T2, REL): **sample level** (one value per sample:
@@ -223,7 +227,9 @@ above the `pos_quantile` of the non-zero values of a marker in the tissue;
 per-sample odds ratio of a 2 x 2 table: for a marker pair, positive for each
 marker (co-expression in cells); for a cell type, the cell type vs the other
 cells of its compartment, positive for the marker; Wilcoxon signed-rank test
-over samples). Controls of the co-expression:
+over samples; a sample needs `min_cells_group` cells in each row and column
+and `min_expected` expected cells in each cell of the table, so that the 0.5
+added to each count cannot decide the odds ratio). Controls of the co-expression:
 positive, the pair `reference_pair` (HLA-ABC and CD45) over all cells;
 negative, the median odds ratio over all pairs of panel channels per sample.
 Tables `coexpression_in_cells.csv`, `positivity_thresholds.csv`. The Methods give the reason for each test. Samples of the same patient and sample type are
@@ -253,6 +259,9 @@ PT out). Figures go to `<output>/plots/expression_correlations/`, tables
 `coexpression_in_cells.csv`, `positivity_thresholds.csv`,
 `panel_pairs_within_samples.csv`, `panel_pairs_across_samples.csv`,
 `markers_vs_area_dna.csv`) to `<output>/tables/expression_correlations/`.
+Not in the report: the patient with the most GD2neg/low Tu cells in PT and in
+BM DE is written to `gd2neg_main_patient.txt` there, and printed as the last
+line of the SLURM log.
 
 ## Acknowledgements
 

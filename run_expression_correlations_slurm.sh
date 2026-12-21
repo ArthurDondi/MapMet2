@@ -116,3 +116,6 @@ echo "report     : $SLURM_SUBMIT_DIR/docs/$REPORT"
 echo "figures    : $OUTPUT/plots/expression_correlations"
 echo "tables     : $OUTPUT/tables/expression_correlations"
 echo "======================"
+# last line: the patient with the most GD2neg/low Tu cells in PT and BM DE (not in the report)
+DOM="$OUTPUT/tables/expression_correlations/gd2neg_main_patient.txt"
+if [[ -f "$DOM" ]]; then cat "$DOM"; fi
