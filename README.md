@@ -219,7 +219,11 @@ per sample type (PT, BM control, DE, T1, T2, REL): **across samples** (one
 value per sample: marker mean or cell-type share; Spearman) and **within
 samples** (per-sample Spearman rho of two markers, or rank-biserial r of a cell
 type vs the other cells of its compartment; Wilcoxon signed-rank test over
-samples); the level of a marker in a cell type is compared between the BM
+samples); for the marker pairs, also the **co-expression in cells** (cells
+positive above the `pos_quantile` of the non-zero values of a marker in the
+tissue; per-sample odds ratio of the 2 x 2 table, Wilcoxon test over samples;
+reference pair `reference_pair`, HLA-ABC and CD45, over all cells; tables
+`coexpression_in_cells.csv`, `positivity_thresholds.csv`); the level of a marker in a cell type is compared between the BM
 sample types (Kruskal-Wallis). The Methods give the reason for each test. Samples of the same patient and sample type are
 averaged (samples of the types in `sample_is_patient`, which have no patient
 identifier, count as one person each); q-values are Benjamini-Hochberg over all
