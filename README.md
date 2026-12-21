@@ -259,8 +259,8 @@ PT out). Figures go to `<output>/plots/expression_correlations/`, tables
 `coexpression_in_cells.csv`, `positivity_thresholds.csv`,
 `panel_pairs_within_samples.csv`, `panel_pairs_across_samples.csv`,
 `markers_vs_area_dna.csv`) to `<output>/tables/expression_correlations/`.
-Not in the report: the patient with the most GD2neg/low Tu cells in PT and in
-BM DE is written to `gd2neg_main_patient.txt` there, and printed as the last
+The patient with the most GD2neg/low Tu cells in PT and in
+BM DE (reported under Samples and data when above 50%) is also written to `gd2neg_main_patient.txt` there, and printed as the last
 line of the SLURM log.
 
 ## Acknowledgements
