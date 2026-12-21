@@ -1596,6 +1596,11 @@ say("* **Cell type&ndash;marker:** ", if (grepl("^Compared", ct_txt)) paste0("c"
 say("* **Limitations:** each sample is scaled on its own, so marker levels compare only approximately between samples, and between PT (sections) and BM (cytospins); ",
     "membrane markers are measured in a rim around the nucleus that also catches neighboring cells",
     if (length(low_tum)) paste0("; ", low_tum_txt(low_tum)) else "",
+    { pp <- distinct(cells[!is.na(cells$patient) & cells$patient != "" & !cells$group %in% params$sample_is_patient, c("patient", "group")])
+      n_multi <- sum(table(pp$patient) > 1)
+      if (n_multi) paste0("; ", n_multi, " of ", n_distinct(pp$patient), " patients have samples of several sample types (PT and BM, or several BM timepoints): ",
+                          "in the pooled sets (all samples, all BM samples) they count once per sample type, which the tests do not account for, ",
+                          "so the pooled p-values are somewhat too small; the results per sample type are not affected") else "" },
     ". Many tests, exploratory: the results describe associations, not causes, and need confirmation in independent samples.\n\n")
 flush_say()
 ```
