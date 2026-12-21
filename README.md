@@ -196,12 +196,15 @@ of MapMetSC's annotated object. Sections:
   and BM, marker profiles (tabs: bubble plot of all markers of the phenotyping bubble
   plots (`_mean` channels minus `profile_exclude`) in the studied cell types,
   the other tumor cells and the other cells by metacluster, PT and pooled BM;
-  signal distribution of the four markers, tumor and non-tumor cells), methods.
+  signal distribution of the four markers, tumor and non-tumor cells, with the
+  positivity threshold of the co-expression in cells), methods.
 * **Technical checks**: the across-sample correlation of all pairs of channels
   of the panel (minus `panel_exclude`) as a reference for the study pairs, and
   markers vs nuclear area and DNA.
 * **Results**: *marker–marker* (GD2 vs Ki67, GD2 vs CD34, CD34 vs Ki67, CD34
-  vs CXCR4; all cells and tumor cells), *cell type–infiltration* (shares of
+  vs CXCR4; each with a *Sample level* subsection (across samples) and a *Cell
+  level* subsection (within samples and co-expression in cells), each with tabs
+  for all cells and tumor cells; listed in the left menu), *cell type–infiltration* (shares of
   GD2neg Tu, Ki67+ Tu and HSPCs vs the share of tumor cells) and *cell
   type–marker* (GD2neg Tu vs CD34, Ki67, CXCR4; Ki67+ Tu (PT) vs GD2, CD34,
   CXCR4; HSPCs (BM) vs GD2, Ki67, CXCR4): compared with the other cells of its
@@ -222,7 +225,8 @@ type vs the other cells of its compartment; Wilcoxon signed-rank test over
 samples); for the marker pairs, also the **co-expression in cells** (cells
 positive above the `pos_quantile` of the non-zero values of a marker in the
 tissue; per-sample odds ratio of the 2 x 2 table, Wilcoxon test over samples;
-reference pair `reference_pair`, HLA-ABC and CD45, over all cells; tables
+reference pair `reference_pair`, HLA-ABC and CD45, over all cells; baseline:
+the median odds ratio over all pairs of panel channels per sample; tables
 `coexpression_in_cells.csv`, `positivity_thresholds.csv`); the level of a marker in a cell type is compared between the BM
 sample types (Kruskal-Wallis). The Methods give the reason for each test. Samples of the same patient and sample type are
 averaged (samples of the types in `sample_is_patient`, which have no patient

@@ -5,7 +5,7 @@ date: "`r format(Sys.Date(), '%d.%m.%Y')`"
 output:
   html_document:
     toc: true
-    toc_depth: 2
+    toc_depth: 4
     toc_float: true
     theme: paper
     code_folding: hide
@@ -216,7 +216,11 @@ panel_stats <- function(obj, a, d, ch) {
   pairs <- data.frame(ch1 = nm[ut[, 1]], ch2 = nm[ut[, 2]])
   cov_ok <- is.finite(d$area) & is.finite(d$DNA)
   comp <- list(all = rep(TRUE, nrow(d)), tumor = d$is_tumor)
-  within <- means <- covcor <- list()
+  # positivity thresholds of all channels, as for the study markers
+  keep <- d$group %in% ALL_GROUPS
+  thr <- apply(X[keep, , drop = FALSE], 2, function(v) { v <- v[is.finite(v) & v > 0]
+    if (length(v) >= 10) unname(quantile(v, params$pos_quantile)) else NA_real_ })
+  within <- means <- covcor <- coexpr <- list()
   idx_s <- split(seq_len(nrow(d)), d$sample)
   for (s in names(idx_s)) for (ck in names(comp)) {
     i <- idx_s[[s]][comp[[ck]][idx_s[[s]]]]
@@ -224,12 +228,20 @@ panel_stats <- function(obj, a, d, ch) {
     key <- paste(s, ck); Xi <- X[i, , drop = FALSE]
     means[[key]] <- data.frame(sample = s, cells = ck, channel = nm, mean = colMeans(Xi))
     within[[key]] <- data.frame(sample = s, cells = ck, pairs, rho = suppressWarnings(cor(Xi, method = "spearman"))[ut])
+    # co-expression in cells of every pair of channels: log2 odds ratio of the 2 x 2 table
+    B <- sweep(Xi, 2, thr, ">"); B[is.na(B)] <- FALSE; storage.mode(B) <- "double"
+    N <- nrow(B); n1 <- colSums(B); n11 <- crossprod(B)[ut]
+    a1 <- n1[ut[, 1]]; a2 <- n1[ut[, 2]]
+    ok <- pmin(a1, N - a1, a2, N - a2) >= params$min_cells_group
+    n10 <- a1 - n11; n01 <- a2 - n11; n00 <- N - n11 - n10 - n01
+    coexpr[[key]] <- data.frame(sample = s, cells = ck, pairs,
+                                lor = ifelse(ok, log2((n11 + 0.5) * (n00 + 0.5) / ((n10 + 0.5) * (n01 + 0.5))), NA_real_))
     if (all(cov_ok[i])) {
       rc <- suppressWarnings(cor(Xi, cbind(d$area[i], d$DNA[i]), method = "spearman"))
       covcor[[key]] <- data.frame(sample = s, cells = ck, channel = nm, area = rc[, 1], DNA = rc[, 2])
     }
   }
-  list(within = bind_rows(within), means = bind_rows(means), covcor = bind_rows(covcor),
+  list(within = bind_rows(within), means = bind_rows(means), covcor = bind_rows(covcor), coexpr = bind_rows(coexpr),
        channels = nm, samples = distinct(d, tissue, group, unit, sample))
 }
 
@@ -659,7 +671,7 @@ if (nrow(pd)) {
 
 ### Signal distribution
 
-Each marker over the cells of PT and of BM (all sample types), tumor and non-tumor cells: share of the cells per interval of values (logarithmic axis; values up to 0.0001 in the first interval) and share of cells without signal (value 0). The pooled values mix samples of different scales.
+Each marker over the cells of PT and of BM (all sample types), tumor and non-tumor cells: share of the cells per interval of values (logarithmic axis; values up to 0.0001 in the first interval) and share of cells without signal (value 0). The pooled values mix samples of different scales. Dashed line: the positivity threshold of the co-expression in cells (Methods), one per marker and tissue, computed over all cells of the tissue (tumor and non-tumor cells, all sample types): the lowest `r round(100 * params$pos_quantile)`% of the cells with signal are negative, together with the cells without signal.
 
 ```{r profiles-distribution, results = "asis"}
 dist_plot <- function() {
@@ -685,9 +697,14 @@ dist_plot <- function() {
     x$tissue <- factor(x$tissue, levels = c("PT", "BM"), labels = c("Primary tumor", "Bone marrow (all sample types)"))
     x
   }
-  d <- fac(d); zl <- fac(zl)
+  th <- pos_thr %>% filter(marker %in% prof_markers, tissue %in% c("PT", "BM"), is.finite(threshold), threshold > 0) %>%
+    mutate(x = pmax(log10(threshold), lo)) %>%   # the line stops below the label of the panel
+    inner_join(d %>% group_by(marker, tissue) %>% summarise(top = 1.1 * max(pct), .groups = "drop"), by = c("marker", "tissue"))
+  d <- fac(d); zl <- fac(zl); th <- fac(th)
   d$comp <- factor(d$comp, levels = names(COMP_COL))
   ggplot(d, aes(x, pct, colour = comp)) +
+    geom_segment(data = th, aes(x = x, xend = x, y = 0, yend = top), inherit.aes = FALSE,
+                 linetype = "dashed", colour = "grey35", linewidth = 0.5) +
     geom_line(linewidth = 0.7) +
     geom_text(data = zl, aes(x = -4, y = Inf, label = lab), inherit.aes = FALSE,
               hjust = 0, vjust = 1.4, size = 2.7, colour = "grey25") +
@@ -718,7 +735,7 @@ if (!is.null(p_dist)) {
 
 * **Across samples:** one value per sample (the mean of a marker over the cells of a compartment, or the share of a cell type) and Spearman's &rho; between the samples. Plots: one dot per sample, logarithmic axes (0 on a short linear stretch), a straight-line fit with 95% band as a guide; left all samples, right each sample type with its own axes. *Why:* this is the level at which samples and patients are compared (do samples with more of one have more of the other?). Spearman's &rho; uses ranks: it needs no normal distribution, is robust to outliers and to the skewed marker values, and captures any monotonic relation, not only a straight line.
 * **Within samples:** in each sample, Spearman's &rho; between two markers over its cells or, for a cell type, the rank-biserial r of a marker against the other cells of its compartment (r > 0: higher in the cell type; r = 0.4: in 70% of the pairs of one cell of the type and one other cell, the cell of the type has the higher value). The values of the samples are tested against 0 (Wilcoxon signed-rank test), so that samples, not cells, are the units ([Zimmerman et al. 2021](https://doi.org/10.1038/s41467-021-21038-1)). These values do not depend on the scaling of the samples. *Why:* this asks whether the same cells carry both markers, free of the differences between samples that affect the across-sample view. The rank-biserial r is the effect size of the Mann&ndash;Whitney test (r = 2 &times; AUC &minus; 1): it needs no assumption on the distribution and compares samples of any size. Cells of one sample are not independent, so testing cells would overstate the evidence; the Wilcoxon test on one value per sample avoids this and needs no normal distribution.
-* **Co-expression in cells** (marker pairs): a cell is positive for a marker above the lowest `r round(100 * params$pos_quantile)`% of the non-zero values of the marker in its tissue (the threshold of the marker profiles). In each sample: the share of cells positive for one marker among the cells positive, and among those negative, for the other, and the odds ratio of the 2 &times; 2 table (1: no association; 2: the odds of being positive for one marker are twice as high in the cells positive for the other). The log odds ratios of the samples are tested against 0 (Wilcoxon signed-rank test). Reference: `r if (length(ref_markers) == 2) paste0(REF_LABEL[[ref_markers[1]]], " and ", REF_LABEL[[ref_markers[2]]], ", two markers expressed together by the same cells (leukocytes carry both), over all cells") else "none (the reference markers are not in the panel)"`. A sample needs at least `r params$min_cells_group` positive and negative cells for each marker. *Why:* this asks directly whether a cell that expresses one marker also expresses the other. It is not driven by the many cells without signal, as correlations over all values are, and the odds ratio does not depend on how frequent each marker is; the price is a threshold.
+* **Co-expression in cells** (marker pairs): a cell is positive for a marker above the lowest `r round(100 * params$pos_quantile)`% of the non-zero values of the marker in its tissue (the threshold of the marker profiles). In each sample: the share of cells positive for one marker among the cells positive, and among those negative, for the other, and the odds ratio of the 2 &times; 2 table (1: no association; 2: the odds of being positive for one marker are twice as high in the cells positive for the other). The log odds ratios of the samples are tested against 0 (Wilcoxon signed-rank test). Reference: `r if (length(ref_markers) == 2) paste0(REF_LABEL[[ref_markers[1]]], " and ", REF_LABEL[[ref_markers[2]]], ", two markers expressed together by the same cells (leukocytes carry both), over all cells") else "none (the reference markers are not in the panel)"`. Baseline: the same odds ratio for every pair of channels of the panel (same threshold rule), its median per sample; most of these pairs are unrelated, so the baseline shows how much co-expression the signal shared by all channels gives (cell size, segmentation, neighboring cells). A sample needs at least `r params$min_cells_group` positive and negative cells for each marker. *Why:* this asks directly whether a cell that expresses one marker also expresses the other. It is not driven by the many cells without signal, as correlations over all values are, and the odds ratio does not depend on how frequent each marker is; the price is a threshold.
 * **Between sample types:** the mean of a marker over the cells of a type, compared between the BM sample types with at least 3 samples (Kruskal&ndash;Wallis test). *Why:* it compares several groups without assuming a normal distribution. PT are left out: sections and cytospins are not on the same scale.
 * **Effect size:** |&rho;| or |r| below 0.1 is negligible, 0.1&ndash;0.3 weak, 0.3&ndash;0.5 moderate, 0.5 or more strong (Cohen, *Statistical Power Analysis for the Behavioral Sciences*, 2nd ed., 1988). With thousands of cells and dozens of samples, negligible but consistent effects become significant.
 * **Units:** a sample needs at least `r params$min_cells` cells in the compartment, a cell type at least `r params$min_cells_group` cells (and as many other cells), a test at least `r params$min_samples` samples.`r if (isTRUE(params$average_per_patient)) " Samples of one patient and sample type are averaged." else ""` &ldquo;All samples&rdquo; pools PT and the BM sample types and can be driven by the differences between them. **q**: p-value adjusted over all tests of the Results (Benjamini&ndash;Hochberg); q < 0.05 in bold. *Why:* with many tests, some p-values are small by chance; q controls the expected share of false positives among the significant results.
@@ -765,6 +782,17 @@ axis_label <- function(s, v) {
 RES <- list(); stat_rows <- list(); within_rows <- list(); adj_rows <- list(); coexpr_rows <- list()
 # Reference pair (all cells): per sample, its co-expression and odds ratio
 ref_co <- if (length(ref_markers) == 2) coexpr_units(coexpr_pair(ref_markers[1], ref_markers[2], "all"))
+# Unrelated pairs of channels (all pairs of the panel): per sample, the median log2
+# odds ratio over the pairs, then per unit; one set per compartment
+null_co <- lapply(setNames(nm = c("all", "tumor")), function(ck) {
+  pc <- bind_rows(lapply(panel, `[[`, "coexpr"))
+  if (!nrow(pc)) return(NULL)
+  sm <- bind_rows(lapply(panel, `[[`, "samples"))
+  u <- pc %>% filter(cells == ck, is.finite(lor)) %>% group_by(sample) %>% summarise(lor = median(lor), .groups = "drop") %>%
+    inner_join(sm, by = "sample") %>% filter(group %in% groups) %>% group_by(group, unit) %>%
+    summarise(eff = mean(lor), .groups = "drop")
+  if (nrow(u) < 3) NULL else u
+})
 for (s in SPECS) {
   parts <- list()
   for (ck in s$cells) {
@@ -976,15 +1004,18 @@ part_figure <- function(part, s) {
 }
 
 bold_q <- function(q) ifelse(!is.na(q) & q < 0.05, paste0("<b>", fmt_p(q), "</b>"), fmt_p(q))
-stat_table <- function(part, s) {
+stat_table <- function(part, s, lv = LEVELS[1:2]) {
   r <- results[results$key == part$key, ]
-  a <- r[r$level == LEVELS[1], ]; w <- r[r$level == LEVELS[2], ]
+  a <- r[r$level == LEVELS[1] & LEVELS[1] %in% lv, ]; w <- r[r$level == LEVELS[2] & LEVELS[2] %in% lv, ]
   grp <- intersect(c("All samples", ALL_GROUPS), unique(c(a$group, w$group)))
-  ia <- match(grp, a$group)
-  tab <- data.frame(g = ifelse(grp == "All samples", "All samples", GROUP_NAME[grp]),
-                    n1 = a$n[ia], e1 = fmt_est(a$estimate[ia]), p1 = fmt_p(a$p[ia]), q1 = bold_q(a$q[ia]))
-  head <- '<th></th><th colspan="4" style="text-align:center">Across samples</th>'
-  cn <- c("Samples", "n", "&rho;", "p", "q")
+  tab <- data.frame(g = ifelse(grp == "All samples", "All samples", GROUP_NAME[grp]))
+  head <- '<th></th>'; cn <- "Samples"
+  if (nrow(a)) {
+    ia <- match(grp, a$group)
+    tab <- cbind(tab, data.frame(n1 = a$n[ia], e1 = fmt_est(a$estimate[ia]), p1 = fmt_p(a$p[ia]), q1 = bold_q(a$q[ia])))
+    head <- paste0(head, '<th colspan="4" style="text-align:center">Across samples</th>')
+    cn <- c(cn, "n", "&rho;", "p", "q")
+  }
   if (nrow(w)) {
     iw <- match(grp, w$group)
     tab <- cbind(tab, data.frame(n2 = w$n[iw], e2 = fmt_est(w$estimate[iw]), p2 = fmt_p(w$p[iw]), q2 = bold_q(w$q[iw])))
@@ -1004,19 +1035,25 @@ level_note <- function(part, s) {
 # (white) beside the reference pair over all cells (grey)
 fmt_or <- function(l) ifelse(is.finite(l), ifelse(2^l < 10, sprintf("%.2f", 2^l), sprintf("%.0f", 2^l)), "")
 REF_NAME <- if (length(ref_markers) == 2) paste0(REF_LABEL[[ref_markers[1]]], "&ndash;", REF_LABEL[[ref_markers[2]]]) else NA_character_
+# Median log2 odds ratio of the unrelated pairs of channels, per compartment and sample set
+null_med <- function(ck, g) vapply(seq_along(ck), function(i) {
+  x <- null_co[[ck[i]]]; if (is.null(x)) return(NA_real_)
+  xs <- group_sets(x); if (is.null(xs[[g[i]]])) NA_real_ else median(xs[[g[i]]]$eff) }, 1)
 coexpr_fig <- function(part, s) {
   co <- part$co
   sets <- group_sets(co)
-  d <- bind_rows(lapply(names(sets), function(g) mutate(sets[[g]][, c("group", "eff")], set = g, pair = "study")))
-  if (!is.null(ref_co)) {
-    rs <- group_sets(ref_co)
-    d <- bind_rows(d, bind_rows(lapply(intersect(names(rs), names(sets)), function(g) mutate(rs[[g]][, c("group", "eff")], set = g, pair = "reference"))))
-  }
+  pick <- function(x, pair) { if (is.null(x)) return(NULL); xs <- group_sets(x)
+    bind_rows(lapply(intersect(names(xs), names(sets)), function(g) mutate(xs[[g]][, c("group", "eff")], set = g, pair = pair))) }
+  d <- bind_rows(pick(co, "study"), pick(null_co[[part$ck]], "null"), pick(ref_co, "reference"))
   d$set <- factor(d$set, levels = intersect(c("All samples", ALL_GROUPS), names(sets)))
   n_of <- vapply(levels(d$set), function(g) sum(d$set == g & d$pair == "study"), 1L)
   x_lab <- paste0(ifelse(levels(d$set) == "All samples", "All", levels(d$set)), "\nn = ", n_of)
-  d$pair <- factor(d$pair, levels = c("study", "reference"),
-                   labels = c(paste(s$x_name, "&", s$y_name), paste0(gsub("&ndash;", "\u2013", REF_NAME), " (all cells)")))
+  pair_lab <- c(study = paste(s$x_name, "&", s$y_name),
+                null = paste0("Unrelated pairs of channels (", CELLS_LABEL[[part$ck]], ", median per sample)"),
+                reference = if (!is.na(REF_NAME)) paste0(gsub("&ndash;", "\u2013", REF_NAME), " (all cells)") else "reference")
+  pair_lab <- pair_lab[intersect(names(pair_lab), unique(d$pair))]
+  d$pair <- factor(d$pair, levels = names(pair_lab), labels = pair_lab)
+  np <- nlevels(d$pair); off <- (seq_len(np) - (np + 1) / 2) * 0.26
   # breaks at round odds ratios (log2 axis), thinned to at most 7
   OR_BREAKS <- c(1 / c(64, 32, 16, 8, 4, 2, 1.5, 1.25), 1, 1.25, 1.5, 2, 4, 8, 16, 32, 64)
   brk <- function(lim) {
@@ -1025,53 +1062,60 @@ coexpr_fig <- function(part, s) {
     if (length(k) > 7) k <- k[k %% 2 == 0]
     k
   }
-  d$x <- as.integer(d$set) + ifelse(as.integer(d$pair) == 1, -0.19, 0.19)
-  set.seed(1); d$xj <- d$x + runif(nrow(d), -0.06, 0.06)
+  d$x <- as.integer(d$set) + off[as.integer(d$pair)]
+  set.seed(1); d$xj <- d$x + runif(nrow(d), -0.05, 0.05)
   p <- ggplot(d, aes(x, eff)) +
     geom_hline(yintercept = 0, colour = "grey50", linetype = "dashed", linewidth = 0.5) +
-    geom_boxplot(aes(fill = pair, group = interaction(set, pair)), outlier.shape = NA, width = 0.32, colour = "grey35") +
-    geom_point(aes(x = xj, colour = group, shape = group), size = 1.3, alpha = 0.8) +
-    scale_fill_manual(values = setNames(c("white", "grey80"), levels(d$pair)), name = NULL, drop = FALSE) +
+    geom_boxplot(aes(fill = pair, group = interaction(set, pair)), outlier.shape = NA, width = 0.22, colour = "grey35") +
+    geom_point(aes(x = xj, colour = group, shape = group), size = 1.1, alpha = 0.75) +
+    scale_fill_manual(values = setNames(c("white", "#DADAEB", "grey70")[seq_len(np)], levels(d$pair)), name = NULL) +
     scale_colour_manual(values = GROUP_COL, guide = "none") + scale_shape_manual(values = GROUP_SHAPE, guide = "none") +
     scale_x_continuous(breaks = seq_along(levels(d$set)), labels = x_lab, expand = expansion(add = 0.5)) +
     scale_y_continuous(breaks = brk, labels = function(k) vapply(k, function(z) if (is.finite(z)) as.character(signif(2^z, 2)) else "", "")) +
-    labs(x = NULL, y = paste0("Odds ratio (log scale)\nover ", CELLS_OF[[part$ck]]), title = "Co-expression in cells") +
+    labs(x = NULL, y = paste0("Odds ratio (log scale)\nover ", CELLS_OF[[part$ck]]), title = "Positive and negative cells") +
+    guides(fill = guide_legend(ncol = 1)) +
     theme_report + theme(legend.position = "top", legend.justification = "left")
-  list(p = p, w = min(12.5, 2.2 + 1.1 * nlevels(d$set)), h = 4)
+  list(p = p, w = min(12.5, 2.4 + 1.25 * nlevels(d$set)), h = 4.4)
 }
 coexpr_table <- function(part, s) {
   r <- results[results$key == part$key & results$level == LEVELS[4], ]
   co <- part$co; sets <- group_sets(co); g <- intersect(c("All samples", ALL_GROUPS), names(sets))
-  rs <- if (!is.null(ref_co)) group_sets(ref_co) else list()
+  ref_med <- function(x) { if (is.null(x)) return(rep("", length(g))); xs <- group_sets(x)
+    vapply(g, function(k) if (!is.null(xs[[k]])) fmt_or(median(xs[[k]]$eff)) else "", "") }
   med <- function(v) fmt_pct(median(v))
   tab <- data.frame(Samples = ifelse(g == "All samples", "All samples", GROUP_NAME[g]),
                     n = vapply(g, function(k) nrow(sets[[k]]), 1L),
                     a1 = vapply(g, function(k) med(sets[[k]]$y_in_xpos), ""), a2 = vapply(g, function(k) med(sets[[k]]$y_in_xneg), ""),
                     b1 = vapply(g, function(k) med(sets[[k]]$x_in_ypos), ""), b2 = vapply(g, function(k) med(sets[[k]]$x_in_yneg), ""),
                     or = fmt_or(r$estimate[match(g, r$group)]), p = fmt_p(r$p[match(g, r$group)]), q = bold_q(r$q[match(g, r$group)]),
-                    ref = vapply(g, function(k) if (!is.null(rs[[k]])) fmt_or(median(rs[[k]]$eff)) else "", ""), check.names = FALSE)
+                    null = ref_med(null_co[[part$ck]]), ref = ref_med(ref_co), check.names = FALSE)
   head <- paste0('<th colspan="2"></th>',
                  sprintf('<th colspan="2" style="text-align:center">%s+ cells among the</th>', s$y_name),
                  sprintf('<th colspan="2" style="text-align:center">%s+ cells among the</th>', s$x_name),
                  '<th colspan="3" style="text-align:center">Odds ratio</th>',
-                 if (!is.na(REF_NAME)) sprintf('<th style="text-align:center">%s</th>', REF_NAME) else "")
+                 sprintf('<th colspan="%d" style="text-align:center">Median odds ratio of</th>', 1 + !is.na(REF_NAME)))
   cn <- c("Samples", "n", paste0(s$x_name, "+"), paste0(s$x_name, "&minus;"), paste0(s$y_name, "+"), paste0(s$y_name, "&minus;"),
-          "median", "p", "q", if (!is.na(REF_NAME)) "median odds ratio")
+          "median", "p", "q", "unrelated pairs", if (!is.na(REF_NAME)) REF_NAME)
   if (is.na(REF_NAME)) tab$ref <- NULL
   html_table(tab, col.names = cn, head = head)
 }
 coexpr_summary <- function(part, s) {
   r <- results[results$key == part$key & results$level == LEVELS[4] & is.finite(results$estimate), ]
   sig <- r[!is.na(r$q) & r$q < 0.05, ]
-  co <- part$co
   all_g <- if (any(r$group == "All samples")) "All samples" else r$group[1]
-  sx <- group_sets(co)[[all_g]]
-  ref_or <- if (!is.null(ref_co)) median(group_sets(ref_co)[[intersect(c(all_g, "All samples"), names(group_sets(ref_co)))[1]]]$eff) else NA
+  sx <- group_sets(part$co)[[all_g]]
+  med_of <- function(x) { if (is.null(x)) return(NA_real_); xs <- group_sets(x); k <- intersect(c(all_g, "All samples"), names(xs))[1]
+    if (is.na(k)) NA_real_ else median(xs[[k]]$eff) }
+  null_or <- med_of(null_co[[part$ck]]); ref_or <- med_of(ref_co)
+  est <- r$estimate[r$group == all_g]
   paste0("**In short:** in ", where(all_g), ", ", fmt_pct(median(sx$y_in_xpos)), " of the ", s$x_name, "+ cells are ", s$y_name,
-         "+, against ", fmt_pct(median(sx$y_in_xneg)), " of the ", s$x_name, "&minus; cells (median odds ratio ",
-         fmt_or(r$estimate[r$group == all_g]), if (is.finite(ref_or)) paste0("; ", REF_NAME, " ", fmt_or(ref_or)) else "", "). ",
-         if (nrow(sig)) paste0("Significant (q < 0.05) in ", and_list(where(sig$group)), ": ", meaning(sig), ".")
-         else "No significant co-expression (q < 0.05).", "\n\n")
+         "+, against ", fmt_pct(median(sx$y_in_xneg)), " of the ", s$x_name, "&minus; cells (median odds ratio ", fmt_or(est),
+         if (is.finite(null_or)) paste0("; unrelated pairs of channels ", fmt_or(null_or)) else "",
+         if (is.finite(ref_or)) paste0("; ", REF_NAME, " ", fmt_or(ref_or)) else "", "). ",
+         if (nrow(sig)) paste0("Significant (q < 0.05) in ", and_list(where(sig$group)), ": ", meaning(sig), ".") else "No significant co-expression (q < 0.05).",
+         if (length(est) && is.finite(null_or) && is.finite(est) && est > 0 && est <= null_or)
+           " It is no stronger than for unrelated pairs of channels, so it can come from signal that all channels share in the same cells (cell size, segmentation, neighboring cells)." else "",
+         "\n\n")
 }
 # Figures and tables of one comparison; h = heading level of the tabs (all cells, tumor cells)
 emit_body <- function(id, h) {
@@ -1095,6 +1139,39 @@ emit_spec <- function(id, h = 3, intro = NULL) {
   cat("\n\n", strrep("#", h), " ", s$title, if (s$kind == "pair" && length(RES[[id]]$parts)) " {.tabset}", "\n\n", sep = "")
   if (!is.null(intro)) cat(intro, "\n\n", sep = "")
   emit_body(id, h + 1)
+}
+# A marker pair: sample level (across samples), then cell level (within samples and
+# co-expression in cells); tabs for all cells and tumor cells
+SAMPLE_LEVEL_INTRO <- "One value per sample: the mean of each marker over its cells, compared between samples (Spearman &rho;). Do samples with more of one marker have more of the other? This level shows which samples are rich in both, not whether the same cells carry both. It depends on how comparable the signal is between samples, and unrelated channels also rise together between samples (Technical checks)."
+CELL_LEVEL_INTRO <- paste0("Inside each sample, cell by cell: first the correlation of the two markers over the cells of the sample (Spearman &rho;, all values), then the co-expression: are the cells positive for one marker more often positive for the other (odds ratio)? Each sample gives one value, and the values are tested over the samples (Wilcoxon). Differences in signal between samples do not matter here. For comparison, the unrelated pairs of channels of the panel (median per sample)", if (!is.na(REF_NAME)) paste0(" and ", REF_NAME, ", two markers expressed together by the same cells"), ".")
+emit_pair <- function(id, intro = NULL) {
+  s <- SPECS[[id]]; parts <- RES[[id]]$parts
+  cat("\n\n### ", s$title, "\n\n", sep = "")
+  if (!is.null(intro)) cat(intro, "\n\n", sep = "")
+  if (!length(parts)) { cat("Not enough samples for this comparison.\n\n"); return(invisible()) }
+  cat("#### Sample level {.tabset}\n\n", SAMPLE_LEVEL_INTRO, "\n\n", sep = "")
+  for (part in parts) {
+    cat("##### ", upper_first(CELLS_LABEL[[part$ck]]), "\n\n", sep = "")
+    f <- scatter_fig(part, s)
+    emit_plot(f$p, f$w, 4.3, paste0(s$id, "_", part$ck, "_across"))
+    cat(stat_table(part, s, LEVELS[1]), part_summary(part, s, LEVELS[1]))
+  }
+  cat("#### Cell level {.tabset}\n\n", CELL_LEVEL_INTRO, "\n\n", sep = "")
+  for (part in parts) {
+    cat("##### ", upper_first(CELLS_LABEL[[part$ck]]), "\n\n", sep = "")
+    if (is.null(part$w) && is.null(part$co)) { cat("Not enough samples.\n\n"); next }
+    if (!is.null(part$w)) {
+      g <- unique(as.character(part$w$group))
+      emit_plot(within_fig(part) + labs(title = "Correlation over the cells"), 1.6 + 0.75 * (length(g) + (length(g) > 1)), 3.8,
+                paste0(s$id, "_", part$ck, "_within"))
+      cat(stat_table(part, s, LEVELS[2]), part_summary(part, s, LEVELS[2]))
+    }
+    if (!is.null(part$co)) {
+      f <- coexpr_fig(part, s)
+      emit_plot(f$p, f$w, f$h, paste0(s$id, "_", part$ck, "_coexpression"))
+      cat(coexpr_table(part, s), coexpr_summary(part, s))
+    }
+  }
 }
 # Text helpers
 key_order <- unique(results$key)
@@ -1138,8 +1215,8 @@ pct_num <- function(x) vapply(seq_len(nrow(x)), function(i) {
 }, 1)
 size_word <- function(e) as.character(cut(abs(e), c(-Inf, 0.1, 0.3, 0.5, Inf), c("negligible", "weak", "moderate", "strong"), right = FALSE))
 # One sentence after each comparison: the significant results (q < 0.05) and what they mean
-part_summary <- function(part, s) {
-  all_r <- results[results$key == part$key, ]
+part_summary <- function(part, s, lv = LEVELS[1:2]) {
+  all_r <- results[results$key == part$key & results$level %in% lv, ]
   r <- all_r[!is.na(all_r$q) & all_r$q < 0.05 & is.finite(all_r$estimate), ]
   a <- r[r$level == LEVELS[1], ]
   w <- r[r$level == LEVELS[2] & abs(r$estimate) >= 0.1, ]
@@ -1147,7 +1224,7 @@ part_summary <- function(part, s) {
   pooled <- function(x) if (all(x$group == "All samples") && length(unique(all_r$group)) > 2)
     ", only when all sample types are pooled" else ""
   vals <- function(x, lab) paste0(paste0(where(x$group), " ", lab, " = ", num(x$estimate), " (", size_word(x$estimate), ")", collapse = ", "), pooled(x))
-  txt_a <- if (nrow(a)) paste0("across samples, ", vals(a, "&rho;"), ": ", meaning(a)) else "no significant correlation across samples"
+  txt_a <- if (!any(all_r$level == LEVELS[1])) NULL else if (nrow(a)) paste0("across samples, ", vals(a, "&rho;"), ": ", meaning(a)) else "no significant correlation across samples"
   txt_w <- if (!any(all_r$level == LEVELS[2])) NULL else if (nrow(w)) paste0("within samples, ", vals(w, paste("median", sym)), ": ", meaning(w)) else
     paste0("within samples, no ", if (s$kind == "pair") "correlation" else "difference", " of at least weak size (|", sym, "| &ge; 0.1, q < 0.05)")
   paste0("**In short:** ", upper_first(paste(c(txt_a, txt_w), collapse = "; ")), ".\n\n")
@@ -1329,17 +1406,17 @@ if (has_panel && nrow(cc)) {
 
 # Results
 
-Three questions, each answered at two levels (see Methods): **across samples** (top plot, one dot per sample: do samples with more of one have more of the other?) and **within samples** (bottom plot, one dot per sample: the correlation over its cells, or the difference between a cell type and the other cells of the sample). Each figure is followed by its tests and a short summary (**In short**, results with q < 0.05); the Overview collects all tests. Effects are named by size: |&rho;| or |r| below 0.1 negligible, from 0.1 weak, from 0.3 moderate, from 0.5 strong. With many cells and samples, weak effects can be significant.
+Three questions, each answered at two levels (see Methods): **across samples** (one dot per sample: do samples with more of one have more of the other?) and **within samples** (one dot per sample: the correlation over its cells, or the difference between a cell type and the other cells of the sample). For the marker pairs, the two levels are separate subsections, *Sample level* and *Cell level*; the cell level adds the co-expression in cells. Each figure is followed by its tests and a short summary (**In short**, results with q < 0.05); the Overview collects all tests. Effects are named by size: |&rho;| or |r| below 0.1 negligible, from 0.1 weak, from 0.3 moderate, from 0.5 strong. With many cells and samples, weak effects can be significant.
 
 ## Marker&ndash;marker correlation
 
-GD2 marks the tumor cells, CD34 the HSPCs (in PT, also fibroblasts and endothelial cells), Ki67 the dividing cells of any type, and CXCR4 is a chemokine receptor of several cell types (in the bone marrow, it retains the HSPCs). Markers of different cell types are not expected in the same cells. Across samples, two markers can still rise together when both cell types are frequent, or through signal that all channels share (Technical checks). Each pair is shown over all cells and over the tumor cells only (tabs): over all cells, a correlation can come from the mix of cell types; over the tumor cells, it is a property of the tumor. Each tab ends with the co-expression in cells: are the cells positive for one marker more often positive for the other?
+GD2 marks the tumor cells, CD34 the HSPCs (in PT, also fibroblasts and endothelial cells), Ki67 the dividing cells of any type, and CXCR4 is a chemokine receptor of several cell types (in the bone marrow, it retains the HSPCs). Markers of different cell types are not expected in the same cells. Across samples, two markers can still rise together when both cell types are frequent, or through signal that all channels share (Technical checks). Each pair is shown at the sample level and at the cell level, each over all cells and over the tumor cells only (tabs): over all cells, a correlation can come from the mix of cell types; over the tumor cells, it is a property of the tumor.
 
 ```{r results-markers, results = "asis"}
-emit_spec("GD2_Ki67", intro = "Do the dividing cells carry more GD2? Over all cells, the tumor cells carry GD2 and can also be the cells that divide most; over the tumor cells, the question is whether proliferating tumor cells keep the immunotherapy target.")
-emit_spec("GD2_CD34", intro = "Not expected together: the two markers label different cells. GD2 (Gd155) and CD34 (Gd156) are measured on neighboring masses, so a small part of the signal of one can appear in the other ([Chevrier et al. 2018](https://doi.org/10.1016/j.cels.2018.02.010)).")
-emit_spec("CD34_Ki67", intro = "Hematopoietic progenitors divide, so CD34 and Ki67 may go together in BM; in the tumor cells, CD34 is not expected.")
-emit_spec("CD34_CXCR4", intro = "CXCR4 retains HSPCs in the bone marrow, so CD34 and CXCR4 may go together in BM.")
+emit_pair("GD2_Ki67", intro = "Do the dividing cells carry more GD2? Over all cells, the tumor cells carry GD2 and can also be the cells that divide most; over the tumor cells, the question is whether proliferating tumor cells keep the immunotherapy target.")
+emit_pair("GD2_CD34", intro = "Not expected together: the two markers label different cells. GD2 (Gd155) and CD34 (Gd156) are measured on neighboring masses, so a small part of the signal of one can appear in the other ([Chevrier et al. 2018](https://doi.org/10.1016/j.cels.2018.02.010)).")
+emit_pair("CD34_Ki67", intro = "Hematopoietic progenitors divide, so CD34 and Ki67 may go together in BM; in the tumor cells, CD34 is not expected.")
+emit_pair("CD34_CXCR4", intro = "CXCR4 retains HSPCs in the bone marrow, so CD34 and CXCR4 may go together in BM.")
 ```
 
 ## Cell type&ndash;infiltration
@@ -1441,6 +1518,7 @@ if (emit_ov(1, LEVELS[4], "markers")) {
         x <- h[h$key == k, ]
         paste0("*", x$row[1], "* (", paste0(where(x$group), " odds ratio ", fmt_or(x$estimate), collapse = ", "), "): ", meaning(x))
       }, ""), collapse = "; "), ".") else "no significant co-expression (q < 0.05).",
+      if (!is.null(null_co$all)) paste0(" Unrelated pairs of channels: median odds ratio ", fmt_or(median(null_co$all$eff)), " over all cells of all samples.") else "",
       if (is.finite(ref_all)) paste0(" Reference ", REF_NAME, ": median odds ratio ", fmt_or(ref_all), " over all samples.") else "", "\n\n")
   flush_say()
 }
@@ -1505,10 +1583,19 @@ ref_all <- if (!is.null(ref_co)) median(ref_co$eff) else NA
 if (any(results$level == LEVELS[4]))
   say(" In cells (positive vs negative), ",
       if (nrow(c_all)) paste0("the median odds ratios over all samples range from ", fmt_or(min(c_all$estimate)), " to ", fmt_or(max(c_all$estimate)),
-                              if (is.finite(ref_all)) paste0(", against ", fmt_or(ref_all), " for ", REF_NAME, ", two markers of the same cells") else "", "; ") else "",
+                              if (!is.null(null_co$all)) paste0(", against ", fmt_or(median(null_co$all$eff)), " for unrelated pairs of channels (all cells)") else "",
+                              if (is.finite(ref_all)) paste0(" and ", fmt_or(ref_all), " for ", REF_NAME, ", two markers of the same cells") else "", "; ") else "",
       if (nrow(c1)) paste0("significant: ", paste(vapply(unique(c1$key), function(k) paste0("*", c1$row[c1$key == k][1], "* (",
         paste0(where(c1$group[c1$key == k]), " ", fmt_or(c1$estimate[c1$key == k]), collapse = ", "), ")"), ""), collapse = "; "), ".")
       else "no pair is significantly co-expressed.")
+if (nrow(c1) && any(c1$estimate > 0)) {
+  cp <- c1[c1$estimate > 0, ]; nb <- null_med(cp$ck, as.character(cp$group))
+  ab <- cp[is.finite(nb) & cp$estimate > nb, ]
+  lst <- paste(vapply(unique(ab$row), function(k) paste0(k, ": ", and_list(where(ab$group[ab$row == k]))), ""), collapse = "; ")
+  say(" Of the positive associations, ", if (nrow(ab) == nrow(cp)) "all" else paste(nrow(ab), "of", nrow(cp)),
+      " exceed the median odds ratio of the unrelated pairs of channels in the same samples", if (nrow(ab)) paste0(" (", lst, ")") else "",
+      if (nrow(ab) < nrow(cp)) "; the others can come from signal that all channels share in the same cells" else "", ".")
+}
 say(if (!nrow(w1) || all(abs(w1$estimate) < 0.3)) " GD2, Ki67, CD34 and CXCR4 are therefore at most weakly co-expressed." else "", "\n")
 # Cell type-infiltration
 a2 <- sig_rows(2, LEVELS[1])
