@@ -193,9 +193,10 @@ of MapMetSC's annotated object. Sections:
 
 * **Samples and data**: overview table, cell types (the HSPC cluster is the
   only CD34+ cluster in BM), GD2neg Tu (PT `GD2neg Tu`, BM `GD2low Tu`) in PT
-  and BM, marker profiles (tabs: the four markers by cell type, bubble plot for
-  PT and pooled BM; signal distribution of each marker, tumor and non-tumor
-  cells), methods.
+  and BM, marker profiles (tabs: bubble plot of all markers of the phenotyping bubble
+  plots (`_mean` channels minus `profile_exclude`) in the studied cell types,
+  the other tumor cells and the other cells by metacluster, PT and pooled BM;
+  signal distribution of the four markers, tumor and non-tumor cells), methods.
 * **Technical checks**: the across-sample correlation of all pairs of channels
   of the panel (minus `panel_exclude`) as a reference for the study pairs, and
   markers vs nuclear area and DNA.

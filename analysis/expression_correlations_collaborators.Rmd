@@ -26,6 +26,9 @@ params:
   # Panel-wide check: all per-cell means ("_mean" rows) except the channels
   # matching this pattern (DNA, IF and the channels left out of the phenotyping).
   panel_exclude: "mean-80|DAPI|DNA|^IF[0-9]|PARP|IDO|H4K12Ac|H3K9Ac|CXCR2|PNMT|Fibro|FOXP3"
+  # Marker profiles: the "_mean" channels except these, as in the bubble plots of
+  # the phenotyping step.
+  profile_exclude: "PARP|IDO|DAPI|IF2_GD2|IF3_CD45_CD56|DNA|H4K12Ac|H3K9Ac|CXCR2|PNMT|Fibro|FOXP3"
   # Cell types: tumor cells = this metacluster; the labels below are looked up
   # in the colData columns of label_columns, in that order.
   tumor_metacluster: "tumor"
@@ -221,7 +224,38 @@ panel_stats <- function(obj, a, d, ch) {
        channels = nm, samples = distinct(d, tissue, group, unit, sample))
 }
 
-label_info <- list(); panel <- list()
+# Marker profiles of one object: for each group of cells (the studied cell types,
+# the other tumor cells, the other cells by metacluster) and each channel, the
+# median log1p value over its cells with signal and the share of cells above the
+# lowest 20% of the non-zero values of the channel in the tissue
+profile_stats <- function(obj, a, d, ch, tissue) {
+  cd <- colData(obj); rn <- rownames(obj)
+  pch <- rn[grepl("_mean$", rn) & !grepl(params$profile_exclude, rn)]
+  if (!length(pch)) return(NULL)
+  lab <- sub("_[A-Z][a-z]?[0-9]{2,3}$", "", sub("_mean$", "", pch))
+  for (m in names(ch)) lab[pch == ch[[m]]] <- MARKER_LABEL[[m]]
+  meta <- if ("metacluster" %in% colnames(cd)) as.character(cd$metacluster) else rep("other", ncol(obj))
+  meta[is.na(meta) | meta == ""] <- "other"
+  pg <- ifelse(d$is_tumor, "other tumor cells", meta)
+  for (p in names(POPS)) pg[d[[p]]] <- POPS[[p]]$name
+  keep <- d$group %in% ALL_GROUPS
+  idx <- split(which(keep), pg[keep])
+  idx <- idx[lengths(idx) >= params$min_cells]
+  M <- assay(obj, a)
+  bind_rows(lapply(seq_along(pch), function(j) {
+    v <- as.numeric(M[pch[j], ])
+    pos <- v[keep & is.finite(v) & v > 0]
+    if (length(pos) < 10) return(NULL)
+    thr <- quantile(pos, 0.2)
+    data.frame(tissue = tissue, group = names(idx), n = lengths(idx),
+               tumor = vapply(idx, function(i) mean(d$is_tumor[i]) >= 0.5, TRUE),
+               marker = lab[j], study = pch[j] %in% ch,
+               level = vapply(idx, function(i) { s <- v[i]; s <- s[is.finite(s) & s > 0]; if (length(s)) median(log1p(s)) else 0 }, 1),
+               pct = vapply(idx, function(i) 100 * mean(is.finite(v[i]) & v[i] > thr), 1))
+  }))
+}
+
+label_info <- list(); panel <- list(); prof <- list()
 extract_cells <- function(obj, tissue) {
   cd <- colData(obj); rn <- rownames(obj); n <- ncol(obj)
   ch <- vapply(params$channels, resolve_channel, character(1), rn = rn)
@@ -263,6 +297,7 @@ extract_cells <- function(obj, tissue) {
           paste(intersect(POPS[[p]]$labels, unique(as.character(cd[[col]]))), collapse = ", "))
   }
   panel[[tissue]] <<- panel_stats(obj, a, d, ch)
+  prof[[tissue]] <<- profile_stats(obj, a, d, ch, tissue)
   d
 }
 
@@ -526,66 +561,54 @@ flush_say()
 
 ### By cell type
 
-The four markers in the cell types of PT and of BM (all BM sample types together). **Color**: the typical value of the marker in a cell type (median over its cells with signal, on a log scale), scaled per marker from the lowest (0) to the highest (1) cell type of the tissue. **Size**: the share of cells with signal, i.e. above the lowest 20% of the non-zero values of the marker in the tissue. The cell types studied in this report are in bold; the number of cells is given in brackets.
+All markers used to annotate the cell types, in the cell types studied in this report (bold) and in the other cells, grouped by their broad cell lineage (*other tumor cells*: the tumor cells outside the studied types), in PT and in BM (all BM sample types together). **Color**: the typical value of the marker in a group (median over its cells with signal, on a log scale), scaled per marker from the lowest (0) to the highest (1) group of the tissue. **Size**: the share of cells with signal, i.e. above the lowest 20% of the non-zero values of the marker in the tissue. The four markers of this report are at the top; the number of cells is given in brackets.
 
 ```{r profiles-celltype, results = "asis"}
 prof_markers <- intersect(c("GD2", "CD34", "Ki67", "CXCR4"), markers)
-studied <- unique(unlist(lapply(POPS, `[[`, "labels")))
-profile_plot <- function(t) {
-  dt <- cells[cells$tissue == t & !is.na(cells$celltype) & cells$celltype != "", ]
-  n_ct <- table(dt$celltype)
-  dt <- dt[dt$celltype %in% names(n_ct)[n_ct >= params$min_cells], ]
-  if (!nrow(dt)) return(NULL)
-  tum <- tapply(dt$is_tumor, dt$celltype, mean) >= 0.5
-  pd <- bind_rows(lapply(prof_markers, function(m) {
-    v <- dt[[m]]; pos <- v[is.finite(v) & v > 0]
-    if (length(pos) < 10) return(NULL)
-    thr <- quantile(pos, 0.2)
-    agg <- data.frame(celltype = dt$celltype, v = v) %>% group_by(celltype) %>%
-      summarise(level = { s <- v[is.finite(v) & v > 0]; if (length(s)) median(log1p(s)) else 0 },
-                pct = 100 * mean(is.finite(v) & v > thr), .groups = "drop")
-    rng <- range(agg$level)
-    agg$level <- if (diff(rng) > 0) (agg$level - rng[1]) / diff(rng) else 0
-    mutate(agg, marker = m)
-  }))
-  if (!nrow(pd)) return(NULL)
-  lab <- setNames(paste0(names(n_ct), " (", fmt_n(as.integer(n_ct)), ")"), names(n_ct))
-  pd$ct <- lab[pd$celltype]
-  is_studied <- setNames(names(lab) %in% studied, lab)
-  pd$ct <- factor(pd$ct, levels = sort(unique(pd$ct)))
-  pd$compartment <- factor(ifelse(tum[pd$celltype], "Tumor cells", "Non-tumor cells"),
-                           levels = c("Tumor cells", "Non-tumor cells"))
-  pd$marker <- factor(pd$marker, levels = rev(prof_markers), labels = MARKER_LABEL[rev(prof_markers)])
-  bold_labels <- function(x) do.call(expression, lapply(x, function(s)
-    if (isTRUE(is_studied[s])) bquote(bold(.(s))) else s))
-  ggplot(pd, aes(ct, marker)) +
-    geom_point(aes(size = pct, colour = level)) +
+pd <- bind_rows(prof)
+if (nrow(pd)) {
+  pop_names <- vapply(POPS, `[[`, "", "name")
+  # scale per marker and tissue
+  pd <- pd %>% group_by(tissue, marker) %>%
+    mutate(level = { r <- range(level); if (diff(r) > 0) (level - r[1]) / diff(r) else 0 }) %>% ungroup()
+  # groups: studied cell types first, then the other tumor cells, then the lineages ("other" last)
+  rank_of <- function(g) ifelse(g %in% pop_names, match(g, pop_names), ifelse(g == "other tumor cells", 10, ifelse(g == "other", 30, 20)))
+  grp <- distinct(pd, tissue, group, n, tumor) %>% arrange(match(tissue, c("PT", "BM")), !tumor, rank_of(group), group)
+  grp$label <- paste0(grp$group, " (", fmt_n(grp$n), ")")
+  pd <- inner_join(pd, grp[, c("tissue", "group", "label")], by = c("tissue", "group"))
+  pd$x <- factor(paste(pd$tissue, pd$label), levels = unique(paste(grp$tissue, grp$label)))
+  x_lab <- setNames(grp$label, paste(grp$tissue, grp$label))
+  x_bold <- setNames(grp$group %in% pop_names, paste(grp$tissue, grp$label))
+  # markers: the four of the report, then the others alphabetically
+  mk_all <- c(intersect(MARKER_LABEL[prof_markers], pd$marker), sort(setdiff(unique(pd$marker), MARKER_LABEL[prof_markers])))
+  pd$marker <- factor(pd$marker, levels = rev(mk_all))
+  pd$facet <- factor(paste0(TISSUE_NAME[pd$tissue], "\n", ifelse(grp$tumor[match(paste(pd$tissue, pd$group), paste(grp$tissue, grp$group))],
+                                                            "tumor cells", "non-tumor cells")),
+                     levels = as.vector(outer(c("\ntumor cells", "\nnon-tumor cells"), TISSUE_NAME[intersect(c("PT", "BM"), pd$tissue)],
+                                              function(a, b) paste0(b, a))))
+  bold_x <- function(x) do.call(expression, lapply(x, function(k) if (isTRUE(x_bold[k])) bquote(bold(.(x_lab[[k]]))) else x_lab[[k]]))
+  bold_y <- function(y) do.call(expression, lapply(y, function(m) if (m %in% MARKER_LABEL[prof_markers]) bquote(bold(.(m))) else m))
+  p <- ggplot(pd, aes(x, marker)) + geom_point(aes(size = pct, colour = level)) +
     scale_colour_viridis_c(name = "Relative level", limits = c(0, 1), breaks = c(0, 0.5, 1)) +
-    scale_size_area(name = "% of cells\nwith signal", max_size = 6.5, limits = c(0, 100), breaks = c(10, 50, 100)) +
-    scale_x_discrete(labels = bold_labels) +
-    facet_grid(. ~ compartment, scales = "free_x", space = "free_x") +
-    labs(x = NULL, y = NULL, title = paste0(TISSUE_NAME[[t]], if (t == "BM") " (all sample types)" else "")) +
-    theme_report + theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+    scale_size_area(name = "% of cells\nwith signal", max_size = 5, limits = c(0, 100), breaks = c(10, 50, 100)) +
+    scale_x_discrete(labels = bold_x) + scale_y_discrete(labels = bold_y) +
+    geom_hline(yintercept = length(mk_all) - length(intersect(MARKER_LABEL[prof_markers], mk_all)) + 0.5, colour = "grey60", linewidth = 0.4) +
+    facet_grid(. ~ facet, scales = "free_x", space = "free_x") +
+    labs(x = NULL, y = NULL) +
+    theme_report + theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 8), axis.text.y = element_text(size = 8),
                          panel.grid.major = element_line(colour = "grey93"), strip.text = element_text(face = "bold"))
-}
-pp <- Filter(Negate(is.null), lapply(intersect(c("PT", "BM"), unique(cells$tissue)), profile_plot))
-if (length(pp)) {
-  n_cols <- max(vapply(pp, function(p) nlevels(p$data$ct), 1L))
-  emit_plot(wrap_plots(pp, ncol = 1) + plot_layout(guides = "collect"),
-            max(8, 0.24 * n_cols + 3.5), 3.6 * length(pp), "marker_profiles_celltypes")
-  # the cell type with the highest relative level of each marker, per tissue
-  top <- vapply(pp, function(p) {
-    d <- p$data; d$ct <- sub(" \\([0-9,]+\\)$", "", as.character(d$ct))
-    paste0(sub(" \\(.*", "", p$labels$title), ": ",
-           paste(vapply(prof_markers, function(m) {
-             x <- d[as.character(d$marker) == MARKER_LABEL[[m]], ]
-             paste0(MARKER_LABEL[[m]], " in ", x$ct[which.max(x$level)])
-           }, ""), collapse = ", "))
+  emit_plot(p, max(8, 0.3 * nrow(grp) + 4), 0.19 * length(mk_all) + 2.6, "marker_profiles_celltypes")
+  # the group with the highest relative level of each marker of the report, per tissue
+  top <- vapply(intersect(c("PT", "BM"), pd$tissue), function(t) {
+    paste0(TISSUE_NAME[[t]], ": ", paste(vapply(intersect(MARKER_LABEL[prof_markers], mk_all), function(m) {
+      x <- pd[pd$tissue == t & as.character(pd$marker) == m, ]
+      if (!nrow(x)) return(NA_character_)
+      paste0(m, " in ", x$group[which.max(x$level)])
+    }, ""), collapse = ", "))
   }, "")
-  cat("**In short:** highest relative level of each marker. ", paste(top, collapse = ". "), ".\n\n", sep = "")
-}
+  cat("**In short:** highest relative level of the four markers. ", paste(top, collapse = ". "), ".\n\n", sep = "")
+} else cat("No marker profiles available.\n\n")
 ```
-
 
 ### Signal distribution
 
