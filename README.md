@@ -199,36 +199,34 @@ of MapMetSC's annotated object. Sections:
   signal distribution of the four markers, tumor and non-tumor cells, with the
   positivity threshold of the co-expression in cells), methods.
 * **Technical checks**: the across-sample correlation of all pairs of channels
-  of the panel (minus `panel_exclude`) as a reference for the study pairs, and
+  of the panel (minus `panel_exclude`) as a reference for the study pairs, with
+  the `reference_pair` as positive control, and
   markers vs nuclear area and DNA.
 * **Results**: *marker–marker* (GD2 vs Ki67, GD2 vs CD34, CD34 vs Ki67, CD34
   vs CXCR4; each with a *Sample level* subsection (across samples) and a *Cell
-  level* subsection (within samples and co-expression in cells), each with tabs
-  for all cells and tumor cells; listed in the left menu), *cell type–infiltration* (shares of
-  GD2neg Tu, Ki67+ Tu and HSPCs vs the share of tumor cells) and *cell
-  type–marker* (GD2neg Tu vs CD34, Ki67, CXCR4; Ki67+ Tu (PT) vs GD2, CD34,
-  CXCR4; HSPCs (BM) vs GD2, Ki67, CXCR4): compared with the other cells of its
-  compartment, then the level of the marker in the cell type by sample type;
-  then an overview (across- and within-sample plots per section, with short
-  data-driven texts).
-  Each section states what is expected; each comparison and technical check
-  ends with a short data-driven summary ("In short").
-* **Conclusions** (data-driven): per question, the differences of a marker
-  level between the BM sample types, effect sizes, the across-sample caveat,
-  limitations.
+  level* subsection (co-expression in cells), each with tabs for all cells and
+  tumor cells; listed in the left menu), *HSPCs and tumor infiltration* (share
+  of HSPCs vs the share of tumor cells) and *cell type–marker* (GD2neg Tu vs
+  CD34, Ki67, CXCR4; Ki67+ Tu (PT) vs GD2, CD34, CXCR4; HSPCs (BM) vs GD2,
+  Ki67, CXCR4; sample level, then cell level: the marker in the cell type vs
+  the other cells of its compartment); then an overview (plots per section,
+  with short data-driven texts). Each section states what is expected; each
+  comparison and technical check ends with a short data-driven summary ("In
+  short").
+* **Conclusions** (data-driven): per question, effect sizes, the
+  across-sample caveat, limitations.
 
-Every comparison is analysed the same way, on all samples together and then
-per sample type (PT, BM control, DE, T1, T2, REL): **across samples** (one
-value per sample: marker mean or cell-type share; Spearman) and **within
-samples** (per-sample Spearman rho of two markers, or rank-biserial r of a cell
-type vs the other cells of its compartment; Wilcoxon signed-rank test over
-samples); for the marker pairs, also the **co-expression in cells** (cells
+Every comparison is analysed on all samples together and then per sample type
+(PT, BM control, DE, T1, T2, REL): **sample level** (one value per sample:
+marker mean or cell-type share; Spearman) and **cell level**: for a cell type,
+the per-sample rank-biserial r of a marker in the cell type vs the other cells
+of its compartment; for a marker pair, the **co-expression in cells** (cells
 positive above the `pos_quantile` of the non-zero values of a marker in the
-tissue; per-sample odds ratio of the 2 x 2 table, Wilcoxon test over samples;
-reference pair `reference_pair`, HLA-ABC and CD45, over all cells; baseline:
-the median odds ratio over all pairs of panel channels per sample; tables
-`coexpression_in_cells.csv`, `positivity_thresholds.csv`); the level of a marker in a cell type is compared between the BM
-sample types (Kruskal-Wallis). The Methods give the reason for each test. Samples of the same patient and sample type are
+tissue; per-sample odds ratio of the 2 x 2 table); both tested with the
+Wilcoxon signed-rank test over samples. Controls of the co-expression:
+positive, the pair `reference_pair` (HLA-ABC and CD45) over all cells;
+negative, the median odds ratio over all pairs of panel channels per sample.
+Tables `coexpression_in_cells.csv`, `positivity_thresholds.csv`. The Methods give the reason for each test. Samples of the same patient and sample type are
 averaged (samples of the types in `sample_is_patient`, which have no patient
 identifier, count as one person each); q-values are Benjamini-Hochberg over all
 tests of the Results. Cell types are the annotated ones (labels set in the YAML
