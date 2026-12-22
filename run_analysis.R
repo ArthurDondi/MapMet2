@@ -225,7 +225,17 @@ if (!annotated) {
     ct_inv_n_cells  = 10,
     # ... and every ROI with cells of that type, whole, every channel in
     # grayscale with those cells outlined in red (FALSE skips it)
-    ct_inv_roi      = TRUE
+    ct_inv_roi      = TRUE,
+    # Granulocyte maturity states (04's solidity classes myeloblast / myelocyte /
+    # band cell / neutrophil): gran_n_cells random cells per state (0 skips the
+    # section), gran_n_cells_timepoint per state and BM sample type (0 skips),
+    # and a ladder of gran_ladder_n cells at evenly spaced solidity values (0 skips)
+    gran_n_cells           = 10,
+    gran_n_cells_timepoint = 5,
+    gran_ladder_n          = 48,
+    gran_nuclear_channel   = "DNA1_Ir193_mean",
+    gran_merge_markers     = c("DNA1_Ir193_mean", "CD15_Bi209_mean", "MPO", "CD45_Eu153_mean"),
+    gran_merge_colours     = c(DNA1 = "blue", CD15 = "yellow", MPO = "magenta", CD45 = "green")
   )
   render_step("analysis/07_generate_images.Rmd", image_params)
 
