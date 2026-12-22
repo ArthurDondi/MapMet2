@@ -32,7 +32,7 @@
 #   Setting MAPMET2_ANNOTATION_FALLBACK=transfer instead uses the cell types
 #   transferred from MapMetSC with SingleR (needs MAPMET2_REFERENCE).
 #
-# Rendered HTML is written to docs/; intermediate objects (spe_*.rds) and
+# Rendered HTML is written to docs/; intermediate objects (<output>/rds/spe_*.rds) and
 # figures to `output`.
 # ============================================================================
 
@@ -50,21 +50,29 @@ lost_cell_clusters  <- NULL       # 02_QC_1: lost-cell clusters of that run's he
 k_values            <- c(15, 30, 45, 60)  # 04_phenotyping: phenograph k values, one template tab each
 umap_max_cells      <- 50000      # 04 / 06.x: cells drawn per UMAP plot (random subset; the embedding uses all cells)
 # (the GMM subclustering is set in analysis/04_phenotyping.Rmd, chunk gmm-subclustering)
-# 05.1: communities cut from each sample dendrogram, per variant
-# (<clustered on>_<with|without>_controls); a number, or "auto" = the largest k
-# whose communities are all bootstrap-stable (see 05.1, "Number of communities")
-# Patient samples only (the normal control BM is not clustered).
-n_communities <- c(all_without_controls                = "auto",   # all cell types
-                   immune_without_controls             = "auto",   # immune cell types (immune cells)
-                   tcell_without_controls              = "auto",   # T-cell types (T cells)
-                   metacluster_without_controls        = "auto",   # metaclusters (all cells)
-                   immune_metacluster_without_controls = "auto")   # metaclusters of the immune cells
-community_variant   <- "all_without_controls"  # 05.2: 05.1 variant whose communities are compared ("" = none)
+# 05.1: one report per variant (= the composition the samples are clustered on).
+# Each variant clusters the samples twice: across_timepoints = the patient
+# samples of all timepoints together (cellular communities; no control BM), and
+# within_timepoint = each BM sample type on its own (control BM included).
+# n_communities: communities cut from the across-timepoints dendrogram; a
+# number, or "auto" = the largest k whose communities are all bootstrap-stable
+# (see 05.1, "Number of communities").
+n_communities <- c(all                = "auto",   # all cell types
+                   immune             = "auto",   # immune cell types (immune cells)
+                   tcell              = "auto",   # T-cell types (T cells)
+                   metacluster        = "auto",   # metaclusters (all cells)
+                   immune_metacluster = "auto")   # metaclusters of the immune cells
+community_variant   <- "all"      # 05.2: 05.1 variant whose communities are compared ("" = none)
+# Variant (easy to revert: set FALSE): tumor cells re-labelled with their
+# SingleR-transferred MapMetSC tumor type (04, needs MAPMET2_REFERENCE); 05.1
+# (all cell types) and 05.2 are then run a second time on it, into
+# 05.1_BM_cellularcomm_tumor_transfer/ and 05.2_BM_DA_tumor_transfer/.
+tumor_transfer_variant <- TRUE
 min_cells_sample    <- 100        # 05.1 / 05.2: samples with fewer cells are left out (communities, DA)
 annotation_file     <- Sys.getenv("MAPMET2_ANNOTATION", "")               # "" = the workbook in <output>/annotation/ (see 04)
 annotation_fallback <- Sys.getenv("MAPMET2_ANNOTATION_FALLBACK", "none")  # "none" (two-pass) or "transfer"
 
-# First step to render: "01" (everything), "02", "03", "04", "05" (05.1 communities + 05.2 DA),
+# First step to render: "01" (everything), "02", "03", "04", "05" (05.1 communities + 05.2 DA + 05.3 infiltration),
 # "06" (06.1 Fetahu + 06.2 Lee) or "07" (images); a step renders every step after it
 # too. Earlier steps are skipped and their saved spe_*.rds objects are used,
 # e.g. "04" to redo the phenotyping / annotation without re-running read + QC.
@@ -96,7 +104,8 @@ pheno_params <- c(main_params, list(reference           = reference,
                                     annotation_file     = annotation_file,
                                     annotation_fallback = annotation_fallback,
                                     k_values            = k_values,
-                                    umap_max_cells      = umap_max_cells))
+                                    umap_max_cells      = umap_max_cells,
+                                    tumor_transfer_variant = tumor_transfer_variant))
 comm_params  <- c(main_params, list(min_cells = min_cells_sample))
 da_params    <- c(main_params, list(min_cells = min_cells_sample, community_variant = community_variant))
 corr_params  <- list(input = input, output = output, public = public, umap_max_cells = umap_max_cells)
@@ -110,8 +119,8 @@ if (!start_from %in% steps)
 needs <- c("02" = "spe_01_read_data.rds", "03" = "spe_02_QC_1.rds", "04" = "spe_03_QC_2.rds",
            "05" = "spe_04_phenotyping.rds", "06" = "spe_04_phenotyping.rds",
            "07" = "spe_04_phenotyping.rds")
-if (start_from != "01" && !file.exists(file.path(output, needs[[start_from]])))
-  stop("start_from = ", start_from, " needs ", file.path(output, needs[[start_from]]),
+if (start_from != "01" && !file.exists(file.path(output, "rds", needs[[start_from]])))
+  stop("start_from = ", start_from, " needs ", file.path(output, "rds", needs[[start_from]]),
        " from an earlier run; start from an earlier step.")
 run_step <- function(step) match(step, steps) >= match(start_from, steps)
 if (start_from != "01")
@@ -125,7 +134,7 @@ if (run_step("01")) render_step("analysis/01_read_data.Rmd",   main_params)   # 
 if (run_step("02")) render_step("analysis/02_QC_1.Rmd",        qc1_params)    # lost cells (freezes kept_cells_BM.rds)
 if (run_step("03")) render_step("analysis/03_QC_2.Rmd",        main_params)   # segmentation artifacts
 
-spe04 <- file.path(output, "spe_04_phenotyping.rds")
+spe04 <- file.path(output, "rds", "spe_04_phenotyping.rds")
 if (run_step("04")) {
   pheno_start <- Sys.time()
   render_step("analysis/04_phenotyping.Rmd", pheno_params)  # clusters, label transfer, annotation
@@ -142,8 +151,8 @@ if (!annotated) {
           file.path(output, "annotation"), ") and run run_analysis.R again.")
 } else {
   # --- BM sample analysis: cellular communities (05.1) and DA (05.2) --------
-  # 05.1 is rendered once per variant (patient samples, clustered on all /
-  # immune / T-cell types or on all / immune metaclusters). Each variant is knit
+  # 05.1 is rendered once per variant (samples clustered on all / immune /
+  # T-cell types or on all / immune metaclusters). Each variant is knit
   # from its own temporary copy of the Rmd, so the HTML reports
   # (05.1_BM_cellularcomm_<variant>.html) keep separate figure folders
   # (workflowr names them after the Rmd).
@@ -152,12 +161,27 @@ if (!annotated) {
       rmd_variant <- sprintf("analysis/05.1_BM_cellularcomm_%s.Rmd", variant)
       file.copy("analysis/05.1_BM_cellularcomm.Rmd", rmd_variant, overwrite = TRUE)
       tryCatch(render_step(rmd_variant, c(comm_params, list(
-                 cluster_on       = sub("_(with|without)_controls$", "", variant),
-                 include_controls = grepl("_with_controls$", variant),
+                 cluster_on       = variant,
                  n_communities    = n_communities[[variant]]))),
                finally = unlink(rmd_variant))
     }
     render_step("analysis/05.2_BM_DA.Rmd", da_params)   # control / timepoints / MYCN comparisons
+    render_step("analysis/05.3_BM_infiltration.Rmd", comm_params)   # cell types vs tumor infiltration
+
+    # Variant: tumor cell types from the label transfer (05.1 on all cell types + 05.2)
+    if (tumor_transfer_variant) {
+      tt <- list(celltype_col = "celltype_tumor_transfer", out_suffix = "_tumor_transfer")
+      rmd_tt <- "analysis/05.1_BM_cellularcomm_all_tumor_transfer.Rmd"
+      file.copy("analysis/05.1_BM_cellularcomm.Rmd", rmd_tt, overwrite = TRUE)
+      tryCatch(render_step(rmd_tt, c(comm_params, tt, list(cluster_on = "all",
+                                                           n_communities = n_communities[["all"]]))),
+               finally = unlink(rmd_tt))
+      rmd_tt <- "analysis/05.2_BM_DA_tumor_transfer.Rmd"
+      file.copy("analysis/05.2_BM_DA.Rmd", rmd_tt, overwrite = TRUE)
+      tryCatch(render_step(rmd_tt, c(main_params, tt, list(min_cells = min_cells_sample,
+                                                           community_variant = "all"))),
+               finally = unlink(rmd_tt))
+    }
   }
 
   # --- Validation by correlation with reference scRNA-seq datasets ----------
@@ -194,7 +218,14 @@ if (!annotated) {
     inv_n_cells   = 10,
     inv_markers   = c("DNA1_Ir193_mean", "GD2_Gd155_mean", "MPO", "CD56", "GATA3", "CD15_Bi209_mean"),
     inv_marker_colours = c(DNA1 = "blue", GD2 = "green", MPO = "magenta",
-                           CD56 = "red", GATA3 = "cyan", CD15 = "yellow")
+                           CD56 = "red", GATA3 = "cyan", CD15 = "yellow"),
+    # Cell-type investigation: ct_inv_n_cells random cells of ct_inv_celltype,
+    # one image per cell with every channel in grayscale ("" skips it).
+    ct_inv_celltype = "PDL1+ neuroblast-like Tu",
+    ct_inv_n_cells  = 10,
+    # ... and every ROI with cells of that type, whole, every channel in
+    # grayscale with those cells outlined in red (FALSE skips it)
+    ct_inv_roi      = TRUE
   )
   render_step("analysis/07_generate_images.Rmd", image_params)
 

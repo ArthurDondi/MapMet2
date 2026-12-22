@@ -83,7 +83,7 @@ First, we load the processed and phenotyped single-cell data from [chapter 4](#p
 
 ```{r read-data}
 #read IMC data
-protein <- readRDS(file.path(params$output,"spe_04_phenotyping.rds"))
+protein <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 protein <- protein[rowData(protein)$use_channel,]
 
 #read scRNA-seq data

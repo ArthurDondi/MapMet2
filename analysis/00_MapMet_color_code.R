@@ -40,6 +40,11 @@ COL_CELLTYPE <- c(
 
   ## Myeloid
   "granulocytes"              = rgb(  8,  48, 107, maxColorValue = 255),
+  # granulocyte maturity states (04, split on solidity; MapMetSC colors)
+  "myeloblast"                = rgb(  2,   0, 138, maxColorValue = 255),
+  "myelocyte"                 = rgb(217, 217, 217, maxColorValue = 255),
+  "band cell"                 = rgb(169, 189, 210, maxColorValue = 255),
+  "neutrophil"                = rgb(113, 113, 113, maxColorValue = 255),
   "CD14+ MO"                  = rgb( 33, 102, 172, maxColorValue = 255),
   "myeloid cells"             = rgb( 64, 180, 170, maxColorValue = 255),
   "GZMB+ DC/NK cells"         = rgb(107, 174, 214, maxColorValue = 255),
@@ -84,13 +89,20 @@ COL_METACLUSTER <- c(
 # T1 / T2. Normal (non-infiltrated) control BM samples get the label "control".
 TIMEPOINT_RELABEL <- c("DE" = "DE", "RE1" = "T1", "RE2" = "T2", "REL" = "REL")
 TIMEPOINT_LEVELS  <- c("control", "DE", "T1", "T2", "REL")
+# Chosen apart from the red / blue of the yes / no tracks (COL_YNH) and the
+# community colors; the two treatment timepoints are two shades of pink.
 COL_TIMEPOINT <- c(
-  "control" = "#969696",  # grey
-  "DE"      = "#2C7BB6",  # diagnosis: blue
-  "T1"      = "#ABD9E9",  # treatment timepoint 1: light blue
-  "T2"      = "#FDAE61",  # treatment timepoint 2: orange
-  "REL"     = "#D7191C"   # relapse: red
+  "control" = "#5F5F5F",  # dark grey
+  "DE"      = "#1B9E77",  # diagnosis: teal green
+  "T1"      = "#F1A7D6",  # treatment timepoint 1: light pink
+  "T2"      = "#C51B7D",  # treatment timepoint 2: magenta
+  "REL"     = "#E6AB02"   # relapse: mustard
 )
+
+# ---- Cellular communities (05.1 / 05.2) --------------------------------------
+# Community 1, 2, ... in this order; apart from COL_TIMEPOINT and COL_YNH.
+COL_COMMUNITY <- c("#00B4D8", "#6A3D9A", "#A6611A", "#B2DF8A",
+                   "#FF7F00", "#CAB2D6", "#2F4F4F", "#FFE119")
 
 # ---- Patient cohort overview tracks (01_read_data.Rmd cohort figure) -------
 # Sample availability per timepoint (yes / no tiles).
@@ -162,6 +174,23 @@ PALETTE_ALIASES <- c(
   "GD2low Tu"                = "GD2neg Tu",
   "PDL1+ neuroblast-like Tu" = "Ki67+ Tu"
 )
+
+# ---- Granulocyte maturity states (04_phenotyping.Rmd) ----------------------
+# As MapMetSC: the cells of the granulocyte metacluster are split on their raw
+# solidity ("nuclear roundness"): neutrophil < 0.83 <= band cell < 0.93 <=
+# myelocyte < 0.97 <= myeloblast. Names in maturation order (youngest first).
+GRANULOCYTE_STATES     <- c("myeloblast", "myelocyte", "band cell", "neutrophil")
+GRANULOCYTE_THRESHOLDS <- c(band_cell = 0.83, myelocyte = 0.93, myeloblast = 0.97)
+
+# ---- Helper: black or white text, whichever reads better on a fill color ----
+# WCAG relative luminance above 0.179 (equal contrast with black and white)
+# -> black text, otherwise white.
+contrast_text_colour <- function(fill) {
+  rgb01 <- grDevices::col2rgb(fill) / 255
+  lin   <- ifelse(rgb01 <= 0.03928, rgb01 / 12.92, ((rgb01 + 0.055) / 1.055)^2.4)
+  lum   <- 0.2126 * lin[1, ] + 0.7152 * lin[2, ] + 0.0722 * lin[3, ]
+  ifelse(lum > 0.179, "black", "white")
+}
 
 # ---- Helper: complete a named palette for a set of labels -------------------
 # Returns one color per unique label. A label takes the palette color of the

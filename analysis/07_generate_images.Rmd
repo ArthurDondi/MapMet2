@@ -45,6 +45,18 @@ params:
   inv_halfwidth: 15              # zoom window = (2 * 15 + 1) px square around the cell centroid (1 px = 1 um)
   inv_markers: !r c("DNA1_Ir193_mean", "GD2_Gd155_mean", "MPO", "CD56", "GATA3", "CD15_Bi209_mean")
   inv_marker_colours: !r c(DNA1 = "blue", GD2 = "green", MPO = "magenta", CD56 = "red", GATA3 = "cyan", CD15 = "yellow")
+  # Cell-type investigation (section "Cell-type investigation"): `ct_inv_n_cells`
+  # random cells of the cell type `ct_inv_celltype` (any sample), one image per
+  # cell with every image channel as a grayscale tile. "" skips the section.
+  ct_inv_celltype: "PDL1+ neuroblast-like Tu"
+  ct_inv_n_cells: 10
+  ct_inv_halfwidth: 15           # tile = (2 * 15 + 1) px square around the cell centroid (1 px = 1 um)
+  ct_inv_ncol: 8                 # tiles per row
+  # Whole-ROI collage of every ROI with cells of ct_inv_celltype: every channel
+  # as a grayscale tile of the whole ROI (ct_inv_roi_ncol tiles per row), the
+  # cells of ct_inv_celltype outlined in red. FALSE skips it.
+  ct_inv_roi: TRUE
+  ct_inv_roi_ncol: 7
 ---
 
 ```{r setup, include=FALSE}
@@ -124,7 +136,7 @@ library(ggplot2)
 
 ## Load data and images
 ```{r load-data}
-spe <- readRDS(file.path(params$output, "spe_04_phenotyping.rds"))
+spe <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
 
 # Images to render + optional crops; vector image_ids/crops win over single image_id/crop.
 image_ids <- if (!is.null(params$image_ids)) params$image_ids else params$image_id
@@ -437,6 +449,7 @@ roi_tab  <- sort(table(as.character(spe$sample_id[in_cl])), decreasing = TRUE)
 if (!length(roi_tab)) stop("No cell of cluster ", params$inv_cluster, " in ", params$inv_timepoint, " samples.")
 roi_n    <- table(as.character(spe$sample_id))[names(roi_tab)]
 knitr::kable(head(data.frame(ROI = names(roi_tab), fm_id = spe$fm_id[match(names(roi_tab), spe$sample_id)],
+                             patient_id = spe$patient_id[match(names(roi_tab), spe$sample_id)],
                              cells_in_cluster = as.integer(roi_tab), cells_in_ROI = as.integer(roi_n),
                              pct = round(100 * as.integer(roi_tab) / as.integer(roi_n), 1)), 10),
              caption = paste0("ROIs of ", params$inv_timepoint, " samples with the most cells of cluster ", params$inv_cluster))
@@ -519,4 +532,190 @@ p_collage <- ggplot(tiles, aes(x, y, fill = fill)) +
 p_collage
 save_plot(p_collage, file.path(inv_dir, paste0(inv_roi, "_cluster_", params$inv_cluster, "_cells_collage.png")),
           width = 1.2 * length(inv_markers) + 1.2, height = 1.2 * length(sel) + 0.6)
+```
+
+## Cell-type investigation
+
+`r params$ct_inv_n_cells` random cells of the cell type **`r params$ct_inv_celltype`** (drawn from all samples) are shown one image per cell: every channel of the image is a grayscale tile (`r 2 * params$ct_inv_halfwidth + 1` x `r 2 * params$ct_inv_halfwidth + 1` px around the cell centroid, same orientation as the images above), black = 0 and white = the channel's 99.9th percentile in that cell's whole ROI, so a tile shows how bright the cell is compared with the rest of its ROI. The red outline marks the cell's segmentation mask; the title gives the ROI, sample, patient, BM sample type and the cell's ObjectNumber. Output: `plots/07_generate_images/celltype_<cell type>/`, one PNG per cell.
+
+```{r celltype-investigation, eval = nzchar(params$ct_inv_celltype), fig.width = 10, fig.height = 8}
+ct_name  <- params$ct_inv_celltype
+ct_cells <- which(as.character(spe$celltype) == ct_name)
+if (!length(ct_cells)) {
+  message("Cell-type investigation skipped: no cell of cell type '", ct_name, "' in spe_04_phenotyping.rds.")
+} else {
+  ct_dir <- paste0("celltype_", gsub("[^A-Za-z0-9]+", "_", gsub("\\+", "plus", ct_name)))
+  set.seed(20261130)
+  ct_sel <- if (length(ct_cells) > params$ct_inv_n_cells) sample(ct_cells, params$ct_inv_n_cells) else ct_cells
+  ct_sel <- ct_sel[order(as.character(spe$sample_id[ct_sel]), spe$ObjectNumber[ct_sel])]
+  sel_tab <- data.frame(cell = seq_along(ct_sel), ROI = as.character(spe$sample_id[ct_sel]),
+                        fm_id = spe$fm_id[ct_sel], patient_id = spe$patient_id[ct_sel], timepoint = spe$timepoint[ct_sel],
+                        ObjectNumber = spe$ObjectNumber[ct_sel])
+  print(knitr::kable(sel_tab, row.names = FALSE,
+                     caption = paste0(length(ct_sel), " random cells of ", ct_name, " (", length(ct_cells), " cells in total)")))
+
+  hw  <- params$ct_inv_halfwidth
+  rot <- function(m) EBImage::imageData(EBImage::flip(EBImage::transpose(EBImage::Image(m))))
+  for (roi in unique(sel_tab$ROI)) {
+    loaded <- load_image(roi)
+    dat    <- EBImage::imageData(loaded$img[[1]])
+    mk     <- EBImage::imageData(loaded$masks[[1]])
+    chans  <- channelNames(loaded$img)
+    chans  <- chans[!grepl("^extra_channel_", chans)]
+    # per-channel upper limit over the whole ROI
+    hi <- vapply(chans, function(m) {
+      ch <- dat[, , which(channelNames(loaded$img) == m)[1]]
+      h  <- stats::quantile(ch, 0.999, names = FALSE)
+      if (h > 0) h else max(ch, 1e-9)
+    }, numeric(1))
+    for (i in which(sel_tab$ROI == roi)) {
+      obj <- sel_tab$ObjectNumber[i]
+      pix <- which(mk == obj, arr.ind = TRUE)
+      if (!nrow(pix)) { message("Cell ", obj, " not found in the mask of ", roi, " - skipped."); next }
+      cx <- round(mean(pix[, 1])); cy <- round(mean(pix[, 2]))
+      xr <- .clamp_axis(cx - hw, cx + hw, dim(mk)[1]); yr <- .clamp_axis(cy - hw, cy + hw, dim(mk)[2])
+      xs <- seq(xr[1], xr[2]); ys <- seq(yr[1], yr[2])
+      border <- rot(.outer_border(mk[xs, ys] == obj))
+      tiles <- do.call(rbind, lapply(chans, function(m) {
+        ch <- dat[, , which(channelNames(loaded$img) == m)[1]]
+        v  <- rot(pmin(pmax(ch[xs, ys] / hi[[m]], 0), 1))
+        hex <- grDevices::grey(v)
+        hex[border] <- "#FF0000"
+        data.frame(x = as.vector(row(v)), y = -as.vector(col(v)), fill = hex,
+                   marker = sub("_mean$", "", m))
+      }))
+      tiles$marker <- factor(tiles$marker, levels = sub("_mean$", "", chans))
+      n_row <- ceiling(length(chans) / params$ct_inv_ncol)
+      p_cell <- ggplot(tiles, aes(x, y, fill = fill)) +
+        geom_raster() +
+        scale_fill_identity() +
+        facet_wrap(~ marker, ncol = params$ct_inv_ncol) +
+        coord_equal(expand = FALSE) +
+        labs(title = paste0(ct_name, " - cell ", i, " of ", nrow(sel_tab), ": ", roi, " (sample ", sel_tab$fm_id[i], ", patient ",
+                            sel_tab$patient_id[i], ", ", sel_tab$timepoint[i], "), ObjectNumber ", obj),
+             subtitle = "grayscale: 0 to the channel's 99.9th percentile in the ROI; red: cell mask outline") +
+        theme_void() +
+        theme(strip.text = element_text(size = 7), panel.spacing = unit(1, "mm"),
+              plot.title = element_text(size = 9), plot.subtitle = element_text(size = 7),
+              plot.background = element_rect(fill = "white", colour = NA))
+      print(p_cell)
+      save_plot(p_cell, file.path(ct_dir, sprintf("%02d_%s_cell_%s.png", i, roi, obj)),
+                width = 1.15 * params$ct_inv_ncol + 0.4, height = 1.25 * n_row + 0.8)
+    }
+  }
+}
+```
+
+### Whole ROIs with `r params$ct_inv_celltype` cells
+
+Every ROI that contains cells of **`r params$ct_inv_celltype`** is drawn whole (one figure per ROI, numbered from the ROI with the most such cells), with every channel of the image as a grayscale tile (black = 0, white = the channel's 99.9th percentile in the ROI; same orientation as the images above, 1 image pixel = 1 output pixel = 1 µm). The first tile is the segmentation mask: all cells in grey, the `r params$ct_inv_celltype` cells in red. A CSV lists every ROI with cells of this type (cells, % of the cell type, % of the ROI). On every channel tile, each `r params$ct_inv_celltype` cell is outlined in red (its mask's inner border, so touching cells keep separate outlines). The header gives how many of all `r params$ct_inv_celltype` cells are in this ROI, what fraction of the ROI's cells they are, and the ROI's rank. Two PNGs per ROI are written to `plots/07_generate_images/celltype_<cell type>/`: `ROI<rank>_<ROI>_whole_ROI_all_channels_outlined.png` and the same without outlines (`..._plain.png`). They are full resolution (several thousand pixels wide), so they are not embedded in this report.
+
+```{r celltype-roi, eval = nzchar(params$ct_inv_celltype) && isTRUE(params$ct_inv_roi)}
+ct_name  <- params$ct_inv_celltype
+is_ct    <- as.character(spe$celltype) == ct_name
+if (!any(is_ct)) {
+  message("Whole-ROI collage skipped: no cell of cell type '", ct_name, "'.")
+} else {
+  ct_dir  <- paste0("celltype_", gsub("[^A-Za-z0-9]+", "_", gsub("\\+", "plus", ct_name)))
+  roi_all <- table(as.character(spe$sample_id))
+  roi_ct  <- sort(table(as.character(spe$sample_id[is_ct])), decreasing = TRUE)
+  roi_df  <- data.frame(ROI = names(roi_ct), fm_id = spe$fm_id[match(names(roi_ct), spe$sample_id)],
+                        patient_id = spe$patient_id[match(names(roi_ct), spe$sample_id)],
+                        timepoint = spe$timepoint[match(names(roi_ct), spe$sample_id)],
+                        n_celltype = as.integer(roi_ct),
+                        pct_of_celltype = round(100 * as.integer(roi_ct) / sum(is_ct), 1),
+                        n_cells_ROI = as.integer(roi_all[names(roi_ct)]),
+                        pct_of_ROI = round(100 * as.integer(roi_ct) / as.integer(roi_all[names(roi_ct)]), 1))
+  print(knitr::kable(head(roi_df, 10), row.names = FALSE,
+                     caption = paste0("ROIs with the most ", ct_name, " cells (", sum(is_ct), " cells in ",
+                                      nrow(roi_df), " ROIs of ", length(unique(spe$fm_id[is_ct])), " samples of ",
+                                      length(unique(spe$patient_id[is_ct])), " patients)")))
+  out_dir <- file.path(plot_dir, ct_dir); dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  write.csv(roi_df, file.path(out_dir, paste0(date_prefix, "_ROIs_with_", ct_dir, ".csv")), row.names = FALSE)
+
+  # one whole-ROI collage per ROI with cells of this type, most cells first
+  for (ri in seq_len(nrow(roi_df))) {
+    top <- roi_df[ri, ]
+    loaded <- load_image(top$ROI)
+    dat    <- EBImage::imageData(loaded$img[[1]])
+    mk     <- EBImage::imageData(loaded$masks[[1]])
+    chans  <- channelNames(loaded$img)
+    chans  <- chans[!grepl("^extra_channel_", chans)]
+    ct_obj <- spe$ObjectNumber[is_ct & as.character(spe$sample_id) == top$ROI]
+
+    # same orientation as the other images; raster rows = image y, columns = image x
+    rot    <- function(m) EBImage::imageData(EBImage::flip(EBImage::transpose(EBImage::Image(m))))
+    to_ras <- function(m) t(rot(m))
+    # inner border of the selected cells (pixels of a selected cell touching another label)
+    inner_border <- function(lab, sel) {
+      nx <- nrow(lab); ny <- ncol(lab)
+      pad <- matrix(-1, nx + 2, ny + 2); pad[2:(nx + 1), 2:(ny + 1)] <- lab
+      b <- matrix(FALSE, nx, ny)
+      for (d in list(c(-1, 0), c(1, 0), c(0, -1), c(0, 1)))
+        b <- b | pad[(2:(nx + 1)) + d[1], (2:(ny + 1)) + d[2]] != lab
+      sel & b
+    }
+    sel_ct  <- matrix(mk %in% ct_obj, nrow(mk))
+    outline <- to_ras(inner_border(mk, sel_ct))
+    mask_r  <- to_ras(mk > 0); ct_r <- to_ras(sel_ct)
+
+    # tiles: mask first, then every channel (grayscale, 0 .. 99.9th percentile of the ROI)
+    tile_rgb <- function(m, with_outline) {
+      hi <- stats::quantile(m, 0.999, names = FALSE); if (!(hi > 0)) hi <- max(m, 1e-9)
+      v  <- to_ras(pmin(pmax(m / hi, 0), 1))
+      a  <- array(rep(v, 3), c(dim(v), 3))
+      if (with_outline) { a[, , 1][outline] <- 1; a[, , 2][outline] <- 0; a[, , 3][outline] <- 0 }
+      a
+    }
+    mask_tile <- array(0, c(dim(mask_r), 3))
+    for (k in 1:3) mask_tile[, , k] <- ifelse(ct_r, c(1, 0, 0)[k], ifelse(mask_r, 0.55, 0))
+
+    H <- dim(mask_r)[1]; W <- dim(mask_r)[2]
+    labels <- c("cell mask (red: this cell type)", sub("_mean$", "", chans))
+    n_tile <- length(labels); ncol_t <- params$ct_inv_roi_ncol; nrow_t <- ceiling(n_tile / ncol_t)
+    gap <- 12; lab_h <- 34
+    tot_w <- ncol_t * W + (ncol_t + 1) * gap
+    header <- c(
+      paste0(ct_name, ": ROI ", top$ROI, " (sample ", top$fm_id, ", patient ", top$patient_id, ", ", top$timepoint, "), ROI ", ri, " of ", nrow(roi_df)),
+      paste0(top$n_celltype, " of the ", sum(is_ct), " ", ct_name, " cells (", top$pct_of_celltype, "%) are in this ROI; ",
+             "they are ", top$n_celltype, " of its ", top$n_cells_ROI, " cells (", top$pct_of_ROI, "%). ",
+             ct_name, " cells are found in ", nrow(roi_df), " ROI(s) of ", length(unique(spe$fm_id[is_ct])), " sample(s) of ",
+             length(unique(spe$patient_id[is_ct])), " patient(s)",
+             "; this ROI ranks ", ri, " of ", nrow(roi_df), " by number of these cells."),
+      "Grayscale: 0 to the channel's 99.9th percentile in this ROI. Red outline: the ROI's cells of this cell type.")
+    # wrap the header to the figure width (about 13 px per character at 12 pt, 150 dpi)
+    head_lines <- lapply(header, strwrap, width = max(40, floor(tot_w / 13)))
+    head_font  <- rep(c(2, 1, 1), lengths(head_lines)); head_size <- rep(c(16, 12, 11), lengths(head_lines))
+    head_lines <- unlist(head_lines)
+    head_h <- 45 + 30 * length(head_lines)
+    tot_h  <- head_h + nrow_t * (H + lab_h + gap)
+
+    # One PNG, each tile drawn at its place (no full-size mosaic in memory).
+    # Positions are measured from the top of the figure: native y = tot_h - offset.
+    draw_collage <- function(file, with_outline) {
+      png(file, width = tot_w, height = tot_h, units = "px", res = 150, bg = "white")
+      grid::grid.newpage()
+      grid::pushViewport(grid::viewport(xscale = c(0, tot_w), yscale = c(0, tot_h)))
+      grid::grid.text(head_lines, x = gap, y = tot_h - (25 + 30 * seq_along(head_lines)), just = c("left", "center"),
+                      default.units = "native", gp = grid::gpar(fontsize = head_size, fontface = head_font))
+      for (i in seq_len(n_tile)) {
+        r <- (i - 1) %/% ncol_t; c <- (i - 1) %% ncol_t
+        x0 <- gap + c * (W + gap); top_y <- head_h + r * (H + lab_h + gap)
+        tile <- if (i == 1) mask_tile else
+          tile_rgb(dat[, , which(channelNames(loaded$img) == chans[i - 1])[1]], with_outline)
+        grid::grid.text(labels[i], x = x0 + W / 2, y = tot_h - (top_y + lab_h / 2),
+                        default.units = "native", gp = grid::gpar(fontsize = 11))
+        grid::grid.raster(tile, x = x0, y = tot_h - (top_y + lab_h), width = W, height = H,
+                          just = c("left", "top"), default.units = "native", interpolate = FALSE)
+      }
+      dev.off()
+      message("Saved: ", file)
+    }
+    base <- file.path(out_dir, sprintf("%s_ROI%02d_%s_whole_ROI_all_channels", date_prefix, ri, top$ROI))
+    draw_collage(paste0(base, "_outlined.png"), TRUE)
+    draw_collage(paste0(base, "_plain.png"), FALSE)
+    cat("\nWhole-ROI collages (", tot_w, " x ", tot_h, " px): ", basename(base), "_outlined.png / _plain.png\n", sep = "")
+    rm(loaded, dat, mk); invisible(gc())
+  }
+}
 ```

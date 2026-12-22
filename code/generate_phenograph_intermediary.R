@@ -16,7 +16,7 @@
 
 suppressPackageStartupMessages(library(SpatialExperiment))
 
-output_dir <- Sys.getenv("MAPMET2_OUTPUT", "/mnt/data/output_mapmet2")  # holds spe_*.rds
+output_dir <- Sys.getenv("MAPMET2_OUTPUT", "/mnt/data/output_mapmet2")  # spe_*.rds are in <output>/rds/
 inter_dir  <- file.path(output_dir, "R_intermediary")
 dir.create(inter_dir, showWarnings = FALSE, recursive = TRUE)
 
@@ -60,8 +60,8 @@ extract_pheno <- function(spe_paths) {
   }
 }
 
-extract_kept(file.path(output_dir, "spe_02_QC_1.rds"), "kept_cells_BM.rds")
-extract_pheno(file.path(output_dir, c("spe_04_phenotyping.rds",
+extract_kept(file.path(output_dir, "rds", "spe_02_QC_1.rds"), "kept_cells_BM.rds")
+extract_pheno(file.path(output_dir, "rds", c("spe_04_phenotyping.rds",
                                       "spe_04_phenotyping_clusters.rds")))
 
 message("\nDone. Intermediaries written to: ", inter_dir)
