@@ -12,6 +12,13 @@ params:
   # Samples with fewer cells of a metacluster / cell type are left out of that
   # group's sample medians (overview); the histograms use all cells.
   min_cells: 20
+  # Investigation of the shift (section "Investigation"): the cell types to
+  # investigate (NULL = those with a significant drop at T1 or T2 vs control),
+  # the reference metacluster (cells expected to keep their shape) and the cells
+  # drawn per sample and group for the marker analysis.
+  inv_celltypes: !r NULL
+  inv_reference_metacluster: "T cells"
+  inv_max_cells_sample: 500
 ---
 
 ```{r setup, include=FALSE}
@@ -43,6 +50,7 @@ The overview compares each BM sample type with control BM (DE, T1, T2, REL vs co
 library(SpatialExperiment)
 library(dplyr)
 library(ggplot2)
+library(patchwork)
 for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_code.R", "../analysis/00_MapMet_color_code.R"))
   if (file.exists(mapmet_cc_path)) { source(mapmet_cc_path); break }
 
@@ -213,8 +221,10 @@ sol_heatmap <- function(comp, what) {
     theme(panel.grid = element_blank(), plot.subtitle = element_text(size = 7))
 }
 
+sol_res <- list()
 for (lv in c("metacluster", "celltype")) {
   res <- sol_shift(lv)
+  sol_res[[lv]] <- res
   write.csv(res$per_timepoint, file.path(table_dir, paste0("solidity_by_timepoint_per_", lv, ".csv")), row.names = FALSE)
   write.csv(res$comparisons[order(res$comparisons$treatment_shift, res$comparisons$group), ],
             file.path(table_dir, paste0("solidity_shift_per_", lv, ".csv")), row.names = FALSE)
@@ -230,4 +240,259 @@ for (lv in c("metacluster", "celltype")) {
               `delta q10 x 1000 (cells)` = round(1000 * delta_q10_cells, 1), q = signif(q, 2))
   print(knitr::kable(top, row.names = FALSE, caption = paste0("Strongest solidity shifts per ", lv, " (top 15 by |delta|)")))
 }
+```
+
+## Investigation: which cells shift, and why
+
+The overview points to a shift in the myeloid lineage (granulocytes, monocytes, myeloid cells, HSPCs, pDC) at T1 / T2, but not in the lymphocytes. This section tests explanations of that pattern on the cell types with a significant drop at T1 or T2 vs control (q < 0.05; or `params$inv_celltypes`), with the metacluster **`r params$inv_reference_metacluster`** as a reference whose shape should not change:
+
+1. **Within patients**: is the shift seen within the same patient (DE → T1 → T2 → REL), or driven by a few samples? Per-sample medians with the samples of a patient connected, and paired Wilcoxon signed-rank tests on the patients sampled at both timepoints.
+2. **Cell size**: larger masks are often less convex. If treated myeloid cells are larger, the solidity drop may only follow the size. The solidity is compared at equal size (binned by area), and the shift is recomputed after adjusting for area.
+3. **Crowding**: touching cells can give merged or indented masks. The distance from each cell's centroid to the nearest other cell in the same ROI is used like the area: compared at equal distance, and adjusted for. Both adjustments are fitted on the control cells of each group (DE when there is no control) with natural splines (3 df) of log area and log nearest-neighbour distance, and the shift is recomputed on the residuals. If the shift disappears after the adjustment, size or crowding explains it; if it stays, the shape itself changes.
+4. **Phenotype**: within each cell type, which markers go with low solidity (Spearman correlation per cell), and which markers change at T1 / T2? For example, low-solidity "monocytes" that are CD15+ / MPO+ would point to granulocytes in the monocyte clusters, and therefore to the annotation rather than to a change of shape.
+5. **Tumor infiltration at DE**: the myeloid cells already have a small drop at DE. Does it follow the tumor infiltration of the sample (% cells of the `tumor` metacluster)?
+
+These are associations in observational data: they can rule explanations in or out, but they cannot show a cause (e.g. treatment, G-CSF or regeneration after the chemotherapy nadir, which are not in the metadata).
+
+```{r inv-data}
+ref_mc  <- params$inv_reference_metacluster
+ref_lab <- paste0(ref_mc, " (reference)")
+ct_comp <- sol_res$celltype$comparisons
+shifted <- if (length(params$inv_celltypes)) params$inv_celltypes else
+  ct_comp %>% filter(reference == "control", timepoint %in% c("T1", "T2"),
+                     !is.na(q), q < 0.05, delta_median_samples < 0) %>%
+  distinct(group, treatment_shift) %>% arrange(treatment_shift) %>% pull(group)
+shifted <- setdiff(shifted, ref_lab)
+if (!length(shifted)) stop("No cell type with a significant solidity drop at T1 / T2 vs control; set params$inv_celltypes.")
+message("Investigated cell types: ", paste(shifted, collapse = ", "))
+
+ct_pooled <- ifelse(as.character(spe$celltype) %in% GRANULOCYTE_STATES, gran_all, as.character(spe$celltype))
+cell <- data.frame(idx = seq_len(ncol(spe)),
+                   solidity = as.numeric(spe$solidity),
+                   area = if ("area" %in% colnames(colData(spe))) as.numeric(spe$area) else NA_real_,
+                   roi = as.character(spe$sample_id), fm_id = as.character(spe$fm_id),
+                   patient_id = as.character(spe$patient_id),
+                   timepoint = factor(spe$timepoint, levels = tp_levels),
+                   metacluster = as.character(spe$metacluster), celltype = ct_pooled,
+                   stringsAsFactors = FALSE)
+# nearest other cell in the same ROI (centroid distance, 1 px = 1 um)
+cell$nn_dist <- NA_real_
+if (requireNamespace("BiocNeighbors", quietly = TRUE)) {
+  xy <- as.matrix(spatialCoords(spe))
+  for (r in unique(cell$roi)) {
+    i <- which(cell$roi == r)
+    if (length(i) > 1) cell$nn_dist[i] <- BiocNeighbors::findKNN(xy[i, , drop = FALSE], k = 1)$distance[, 1]
+  }
+} else message("BiocNeighbors not installed: the crowding analysis is skipped.")
+has_area <- any(!is.na(cell$area)); has_nn <- any(!is.na(cell$nn_dist))
+
+# tumor infiltration per sample (all cells), for point 5
+infil <- cell %>% group_by(fm_id) %>%
+  summarise(pct_tumor = 100 * mean(norm_label(metacluster) == "tumor", na.rm = TRUE), .groups = "drop")
+
+cell <- cell[!is.na(cell$solidity) & !is.na(cell$timepoint), ]
+inv  <- rbind(transform(cell[cell$celltype %in% shifted, ], group = celltype),
+              transform(cell[cell$metacluster == ref_mc, ], group = ref_lab))
+inv$group <- factor(inv$group, levels = c(shifted, ref_lab))
+inv_lv    <- levels(inv$group)
+message(nrow(inv), " cells of ", length(inv_lv), " groups")
+
+# shift of the median of the sample medians of `value`, per group and comparison
+med_shift <- function(d, value, comps = sol_comps) {
+  smp <- d %>% filter(!is.na(.data[[value]])) %>% group_by(group, timepoint, fm_id) %>%
+    summarise(n = n(), med = median(.data[[value]]), .groups = "drop") %>% filter(n >= params$min_cells)
+  out <- do.call(rbind, lapply(levels(droplevels(d$group)), function(g) do.call(rbind, lapply(comps, function(cp) {
+    a <- smp$med[smp$group == g & smp$timepoint == cp[1]]
+    b <- smp$med[smp$group == g & smp$timepoint == cp[2]]
+    data.frame(group = g, comparison = paste(cp[1], "vs", cp[2]), n_samples = length(a), n_samples_reference = length(b),
+               delta = if (length(a) && length(b)) median(a) - median(b) else NA_real_,
+               p = if (length(a) >= 3 && length(b) >= 3) stats::wilcox.test(a, b, exact = FALSE)$p.value else NA_real_)
+  }))))
+  out$q <- p.adjust(out$p, method = "BH")
+  out
+}
+```
+
+### 1. Within patients
+
+Each point is a sample (median solidity of its cells of the group, samples with at least `r params$min_cells` cells); the samples of the same patient are connected by grey lines, the black bar is the median per BM sample type. The table gives the paired tests (patients with samples at both timepoints; Wilcoxon signed-rank, BH over all paired tests). Saved as `investigation_solidity_per_sample.pdf` and `investigation_paired_tests.csv`.
+
+```{r inv-patients, fig.width = 12, fig.height = 8}
+smp_med <- inv %>% group_by(group, timepoint, fm_id, patient_id) %>%
+  summarise(n = n(), solidity = median(solidity), .groups = "drop") %>% filter(n >= params$min_cells)
+p_traj <- ggplot(smp_med, aes(timepoint, solidity)) +
+  geom_line(aes(group = patient_id), colour = "grey70", linewidth = 0.3) +
+  geom_point(aes(colour = timepoint), size = 1.3) +
+  stat_summary(fun = median, fun.min = median, fun.max = median, geom = "crossbar", width = 0.5, linewidth = 0.3) +
+  facet_wrap(~ group, scales = "free_y") +
+  scale_colour_manual(values = COL_TIMEPOINT, guide = "none") +
+  labs(x = NULL, y = "median solidity of the sample",
+       title = "Median solidity per sample; grey lines connect the samples of a patient") +
+  theme_bw(base_size = 9)
+print(p_traj)
+save_plot(p_traj, "investigation_solidity_per_sample.pdf", width = 12,
+          height = 2.4 * ceiling(length(inv_lv) / 4) + 1)
+
+paired_comps <- list(c("T1", "DE"), c("T2", "DE"), c("REL", "DE"), c("T2", "T1"))
+paired <- do.call(rbind, lapply(inv_lv, function(g) do.call(rbind, lapply(paired_comps, function(cp) {
+  per_pat <- function(tp) smp_med %>% filter(group == g, timepoint == tp) %>%
+    group_by(patient_id) %>% summarise(v = mean(solidity), .groups = "drop")
+  m <- inner_join(per_pat(cp[1]), per_pat(cp[2]), by = "patient_id")
+  data.frame(group = g, comparison = paste(cp[1], "vs", cp[2]), n_patients = nrow(m),
+             median_paired_delta_x1000 = if (nrow(m)) round(1000 * median(m$v.x - m$v.y), 1) else NA_real_,
+             n_patients_lower = sum(m$v.x < m$v.y),
+             p = if (nrow(m) >= 3) stats::wilcox.test(m$v.x, m$v.y, paired = TRUE, exact = FALSE)$p.value else NA_real_)
+}))))
+paired$q <- signif(p.adjust(paired$p, method = "BH"), 2); paired$p <- signif(paired$p, 2)
+write.csv(paired, file.path(table_dir, "investigation_paired_tests.csv"), row.names = FALSE)
+knitr::kable(paired, row.names = FALSE, caption = "Paired (within-patient) change of the sample-median solidity")
+```
+
+### 2-3. Cell size and crowding
+
+Left: median solidity per bin of area (deciles of the group's cells), per BM sample type; right: the same per bin of nearest-neighbour distance. Parallel curves with the T1 / T2 curves lower mean that the shift is there at equal size / spacing. The heatmap compares the shift (× 1000, sample medians) before and after adjusting for area and for area + nearest-neighbour distance. The table gives the change of the median area and nearest-neighbour distance. Saved as `investigation_solidity_vs_area_and_spacing.pdf`, `investigation_adjusted_shift.pdf`, `investigation_adjusted_shift.csv` and `investigation_area_spacing_shift.csv`.
+
+```{r inv-size-crowding, eval = has_area, fig.width = 12, fig.height = 10}
+binned <- function(var, lab) {
+  inv %>% filter(!is.na(.data[[var]])) %>% group_by(group) %>%
+    mutate(bin = dplyr::ntile(.data[[var]], 10)) %>%
+    group_by(group, bin) %>% mutate(x = median(.data[[var]])) %>%
+    group_by(group, bin, x, timepoint) %>%
+    summarise(n = n(), solidity = median(solidity), .groups = "drop") %>%
+    filter(n >= params$min_cells) %>% mutate(variable = lab)
+}
+bins <- rbind(binned("area", "area (px = um^2)"), if (has_nn) binned("nn_dist", "nearest-neighbour distance (um)"))
+p_bins <- ggplot(bins, aes(x, solidity, colour = timepoint)) +
+  geom_line(linewidth = 0.4) + geom_point(size = 0.8) +
+  facet_grid(group ~ variable, scales = "free") +
+  scale_x_log10() +
+  scale_colour_manual(values = COL_TIMEPOINT) +
+  labs(x = "median of the bin (deciles of the group's cells; log scale)", y = "median solidity",
+       title = "Solidity at equal cell size and spacing") +
+  theme_bw(base_size = 8) + theme(strip.text.y = element_text(angle = 0))
+print(p_bins)
+save_plot(p_bins, "investigation_solidity_vs_area_and_spacing.pdf", width = 9, height = 1.6 * length(inv_lv) + 1)
+
+# adjustment fitted on the reference cells (control, or DE when the group has no control)
+inv$res_area <- NA_real_; inv$res_area_nn <- NA_real_
+for (g in inv_lv) {
+  i  <- which(inv$group == g & !is.na(inv$area) & inv$area > 0)
+  rf <- i[inv$timepoint[i] == "control"]
+  if (length(rf) < 200) rf <- i[inv$timepoint[i] == "DE"]
+  if (length(rf) < 200) next
+  fit <- lm(solidity ~ splines::ns(log(area), 3), data = inv[rf, ])
+  inv$res_area[i] <- inv$solidity[i] - predict(fit, newdata = inv[i, ])
+  if (has_nn) {
+    j   <- i[!is.na(inv$nn_dist[i])]; rfj <- intersect(rf, j)
+    fit <- lm(solidity ~ splines::ns(log(area), 3) + splines::ns(log(nn_dist + 1), 3), data = inv[rfj, ])
+    inv$res_area_nn[j] <- inv$solidity[j] - predict(fit, newdata = inv[j, ])
+  }
+}
+adj_comps <- list(c("T1", "control"), c("T2", "control"), c("T1", "DE"), c("T2", "DE"))
+adj <- rbind(transform(med_shift(inv, "solidity", adj_comps), adjustment = "none"),
+             transform(med_shift(inv, "res_area", adj_comps), adjustment = "area"),
+             if (has_nn) transform(med_shift(inv, "res_area_nn", adj_comps), adjustment = "area + spacing"))
+adj$adjustment <- factor(adj$adjustment, levels = c("none", "area", "area + spacing"))
+adj$group <- factor(adj$group, levels = rev(inv_lv))
+adj$comparison <- factor(adj$comparison, levels = sapply(adj_comps, paste, collapse = " vs "))
+write.csv(adj, file.path(table_dir, "investigation_adjusted_shift.csv"), row.names = FALSE)
+lim <- 1000 * max(abs(adj$delta), na.rm = TRUE)
+p_adj <- ggplot(adj, aes(adjustment, group, fill = 1000 * delta)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = ifelse(is.na(delta), "", paste0(sprintf("%+.1f", 1000 * delta), sig_stars(q)))), size = 2.5) +
+  facet_grid(~ comparison) +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", limits = c(-lim, lim),
+                       na.value = "grey92", name = "delta median\nsolidity\n(x 1000)") +
+  labs(x = "adjusted for", y = NULL, title = "Solidity shift before and after adjusting for cell size and spacing",
+       subtitle = "sample medians; Wilcoxon, BH within each adjustment: * q < 0.05, ** < 0.01, *** < 0.001") +
+  theme_minimal(base_size = 9) +
+  theme(panel.grid = element_blank(), axis.text.x = element_text(angle = 30, hjust = 1))
+print(p_adj)
+save_plot(p_adj, "investigation_adjusted_shift.pdf", width = 9, height = 0.3 * length(inv_lv) + 2)
+
+geo <- rbind(transform(med_shift(inv, "area", adj_comps), variable = "area"),
+             if (has_nn) transform(med_shift(inv, "nn_dist", adj_comps), variable = "nearest-neighbour distance"))
+geo <- geo %>% transmute(variable, group, comparison, n_samples, n_samples_reference,
+                         delta = signif(delta, 3), q = signif(q, 2))
+write.csv(geo, file.path(table_dir, "investigation_area_spacing_shift.csv"), row.names = FALSE)
+knitr::kable(geo %>% filter(grepl("control", comparison)), row.names = FALSE,
+             caption = "Change of the sample-median area (px) and nearest-neighbour distance (um) vs control")
+```
+
+### 4. Phenotype
+
+Per group, up to `r params$inv_max_cells_sample` random cells per sample. Left: Spearman correlation between the solidity of a cell and each marker (`counts`, clustering channels `use_channel`), within the group (negative = the marker is higher in less round cells). Right: the change of the marker at T1 / T2 vs control (difference of the median of the sample medians of `asinh(counts)`, mean of T1 and T2; vs DE when the group has no control). Markers are ordered by their mean |rho| over the investigated cell types. Saved as `investigation_markers.pdf` and `investigation_markers.csv`.
+
+```{r inv-markers, fig.width = 13, fig.height = 9}
+chans <- if ("use_channel" %in% colnames(rowData(spe))) rownames(spe)[rowData(spe)$use_channel] else rownames(spe)
+set.seed(20261222)
+sub <- inv %>% group_by(group, fm_id) %>% slice_sample(n = params$inv_max_cells_sample) %>% ungroup()
+expr <- asinh(as.matrix(assay(spe, "counts")[chans, sub$idx, drop = FALSE]))
+mk_short <- sub("_.*$", "", chans)
+rho <- sapply(inv_lv, function(g) {
+  i <- which(sub$group == g)
+  if (length(i) < 50) return(rep(NA_real_, length(chans)))
+  suppressWarnings(apply(expr[, i, drop = FALSE], 1, function(v) cor(v, sub$solidity[i], method = "spearman")))
+})
+rownames(rho) <- mk_short
+mshift <- sapply(inv_lv, function(g) {
+  i   <- which(sub$group == g)
+  ref <- if (any(sub$timepoint[i] == "control")) "control" else "DE"
+  sm  <- function(tp) {                      # median of the sample medians, per marker
+    j <- i[sub$timepoint[i] == tp]
+    if (!length(j)) return(rep(NA_real_, length(chans)))
+    per <- sapply(split(j, sub$fm_id[j]), function(k) apply(expr[, k, drop = FALSE], 1, median))
+    apply(matrix(per, nrow = length(chans)), 1, median)
+  }
+  rowMeans(cbind(sm("T1"), sm("T2")), na.rm = TRUE) - sm(ref)
+})
+rownames(mshift) <- mk_short
+ord <- order(-rowMeans(abs(rho[, shifted, drop = FALSE]), na.rm = TRUE))
+mk_df <- rbind(data.frame(marker = rep(mk_short, length(inv_lv)), group = rep(inv_lv, each = length(chans)),
+                          value = as.vector(rho), panel = "Spearman rho with solidity"),
+               data.frame(marker = rep(mk_short, length(inv_lv)), group = rep(inv_lv, each = length(chans)),
+                          value = as.vector(mshift), panel = "T1 / T2 vs control: delta asinh"))
+write.csv(tidyr::pivot_wider(mk_df, names_from = panel, values_from = value),
+          file.path(table_dir, "investigation_markers.csv"), row.names = FALSE)
+mk_df$marker <- factor(mk_df$marker, levels = rev(mk_short[ord]))
+mk_df$group  <- factor(mk_df$group, levels = inv_lv)
+mk_plot <- function(pn, name) {
+  d <- mk_df[mk_df$panel == pn, ]; lim <- max(abs(d$value), na.rm = TRUE)
+  ggplot(d, aes(group, marker, fill = value)) + geom_tile(colour = "white") +
+    geom_text(aes(label = ifelse(is.na(value), "", sprintf("%.2f", value))), size = 2) +
+    scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", limits = c(-lim, lim),
+                         na.value = "grey92", name = name) +
+    labs(x = NULL, y = NULL, title = pn) +
+    theme_minimal(base_size = 8) +
+    theme(panel.grid = element_blank(), axis.text.x = element_text(angle = 45, hjust = 1))
+}
+p_mk <- mk_plot("Spearman rho with solidity", "rho") + mk_plot("T1 / T2 vs control: delta asinh", "delta\nasinh")
+print(p_mk)
+save_plot(p_mk, "investigation_markers.pdf", width = 1.1 * length(inv_lv) + 6, height = 0.17 * length(chans) + 2.5)
+rm(expr); invisible(gc())
+```
+
+### 5. Tumor infiltration at DE
+
+Within the DE samples, the median solidity of each sample (group cells) against the sample's tumor infiltration (% cells of the `tumor` metacluster, log scale as in 05.3), with the Spearman correlation. Saved as `investigation_DE_infiltration.pdf`.
+
+```{r inv-infiltration, fig.width = 12, fig.height = 7}
+de <- smp_med %>% filter(timepoint == "DE") %>% left_join(infil, by = "fm_id")
+de_rho <- de %>% group_by(group) %>% filter(n() >= 4) %>%
+  summarise(rho = suppressWarnings(cor(solidity, pct_tumor, method = "spearman")),
+            p = suppressWarnings(cor.test(solidity, pct_tumor, method = "spearman", exact = FALSE)$p.value),
+            n_samples = n(), .groups = "drop") %>%
+  mutate(q = p.adjust(p, method = "BH"),
+         label = sprintf("rho = %.2f, q = %.2g, n = %d", rho, q, n_samples))
+p_inf <- ggplot(de, aes(log10(pct_tumor + 0.1), solidity)) +
+  geom_point(size = 1.2, colour = COL_TIMEPOINT[["DE"]]) +
+  geom_smooth(method = "lm", se = FALSE, linewidth = 0.4, colour = "grey30", formula = y ~ x) +
+  geom_text(data = de_rho, aes(x = -Inf, y = Inf, label = label), hjust = -0.05, vjust = 1.4, size = 2.5,
+            inherit.aes = FALSE) +
+  facet_wrap(~ group, scales = "free_y") +
+  labs(x = "tumor infiltration: log10(% tumor cells + 0.1)", y = "median solidity of the sample",
+       title = "DE samples: solidity vs tumor infiltration") +
+  theme_bw(base_size = 9)
+print(p_inf)
+save_plot(p_inf, "investigation_DE_infiltration.pdf", width = 12, height = 2.4 * ceiling(length(inv_lv) / 4) + 1)
 ```
