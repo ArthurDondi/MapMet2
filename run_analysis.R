@@ -73,7 +73,8 @@ annotation_file     <- Sys.getenv("MAPMET2_ANNOTATION", "")               # "" =
 annotation_fallback <- Sys.getenv("MAPMET2_ANNOTATION_FALLBACK", "none")  # "none" (two-pass) or "transfer"
 
 # First step to render: "01" (everything), "02", "03", "04", "05" (05.1 communities + 05.2 DA + 05.3 infiltration),
-# "06" (06.1 Fetahu + 06.2 Lee) or "07" (images); a step renders every step after it
+# "06" (06.1 Fetahu + 06.2 Lee), "07" (images) or "08" (solidity per metacluster / cell type);
+# a step renders every step after it
 # too. Earlier steps are skipped and their saved spe_*.rds objects are used,
 # e.g. "04" to redo the phenotyping / annotation without re-running read + QC.
 start_from <- Sys.getenv("MAPMET2_START_FROM", "01")
@@ -111,14 +112,14 @@ da_params    <- c(main_params, list(min_cells = min_cells_sample, community_vari
 corr_params  <- list(input = input, output = output, public = public, umap_max_cells = umap_max_cells)
 
 # --- Where to start ----------------------------------------------------------
-steps <- c("01", "02", "03", "04", "05", "06", "07")
+steps <- c("01", "02", "03", "04", "05", "06", "07", "08")
 start_from <- sprintf("%02d", as.integer(sub("^0*", "", start_from)))  # "4" -> "04"
 if (!start_from %in% steps)
   stop("start_from must be one of ", paste(steps, collapse = ", "), " (got '", start_from, "').")
 # object each step reads from the step before it
 needs <- c("02" = "spe_01_read_data.rds", "03" = "spe_02_QC_1.rds", "04" = "spe_03_QC_2.rds",
            "05" = "spe_04_phenotyping.rds", "06" = "spe_04_phenotyping.rds",
-           "07" = "spe_04_phenotyping.rds")
+           "07" = "spe_04_phenotyping.rds", "08" = "spe_04_phenotyping.rds")
 if (start_from != "01" && !file.exists(file.path(output, "rds", needs[[start_from]])))
   stop("start_from = ", start_from, " needs ", file.path(output, "rds", needs[[start_from]]),
        " from an earlier run; start from an earlier step.")
@@ -145,7 +146,7 @@ if (run_step("04")) {
 }
 
 if (!annotated) {
-  message("\nCluster annotation pending: steps 05-07 skipped (the reason is printed by ",
+  message("\nCluster annotation pending: steps 05-08 skipped (the reason is printed by ",
           "04_phenotyping above and in docs/04_phenotyping.html).\n",
           "Fill in the first tab of the workbook named there (in ",
           file.path(output, "annotation"), ") and run run_analysis.R again.")
@@ -237,7 +238,12 @@ if (!annotated) {
     gran_merge_markers     = c("DNA1_Ir193_mean", "CD15_Bi209_mean", "MPO", "CD45_Eu153_mean"),
     gran_merge_colours     = c(DNA1 = "blue", CD15 = "yellow", MPO = "magenta", CD45 = "green")
   )
-  render_step("analysis/07_generate_images.Rmd", image_params)
+  if (run_step("07")) render_step("analysis/07_generate_images.Rmd", image_params)
+
+  # --- Solidity per BM sample type for every metacluster / cell type --------
+  # Histograms per BM sample type and an overview of the strongest shifts vs
+  # control and vs DE (sample medians; samples with >= min_cells cells of a group).
+  if (run_step("08")) render_step("analysis/08_solidity_by_celltype.Rmd", c(main_params, list(min_cells = 20)))
 
   message("\nAll steps completed. Rendered HTML is in docs/; objects & figures in ", output)
 }

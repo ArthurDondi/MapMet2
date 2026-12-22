@@ -1,0 +1,233 @@
+---
+title: "Solidity per BM sample type: all metaclusters and cell types"
+author: "LazDaria, ArthurDondi"
+date: "`r Sys.Date()`"
+output:
+  workflowr::wflow_html
+editor_options:
+  chunk_output_type: inline
+params:
+  input:  !r Sys.getenv("MAPMET2_INPUT", "/mnt/data/input_all")
+  output: !r Sys.getenv("MAPMET2_OUTPUT", "/mnt/data/output_mapmet2")
+  # Samples with fewer cells of a metacluster / cell type are left out of that
+  # group's sample medians (overview); the histograms use all cells.
+  min_cells: 20
+---
+
+```{r setup, include=FALSE}
+plot_dir <- file.path(params$output, "plots/08_solidity_by_celltype")
+dir.create(plot_dir, recursive = TRUE, showWarnings = FALSE)
+# CSV tables: <output>/tables/<same subfolder as the plots>
+table_dir <- file.path(params$output, "tables/08_solidity_by_celltype")
+dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+date_prefix <- format(Sys.Date(), "%Y%m%d")
+
+save_plot <- function(plot_obj, filename, width = 8, height = 6, dpi = 300) {
+  full_path <- file.path(plot_dir, paste0(date_prefix, "_", filename))
+  ggsave(full_path, plot = plot_obj, width = width, height = height, dpi = dpi, limitsize = FALSE)
+  message("Saved: ", full_path)
+}
+
+knitr::opts_chunk$set(echo = TRUE, error = FALSE, message = FALSE, warning = FALSE,
+                      dev = "png", dpi = 150)
+```
+
+# Solidity per BM sample type: all metaclusters and cell types
+
+The granulocyte solidity drops at T1 / T2, and the solidity of all the other cells drops too, though less (see the last granulocyte figure of [chapter 04](04_phenotyping.html)). To see which cells drive this, the solidity histogram per BM sample type is drawn for **every metacluster** and **every cell type**, in the same layout (one row per BM sample type, dashed: granulocyte maturity thresholds, dotted red: median of the panel; the label gives the number of cells, the median and its difference from control). For the cell types, the four granulocyte maturity states are pooled as `granulocytes (all states)`, because they are defined on the solidity itself.
+
+The overview compares each BM sample type with control BM (DE, T1, T2, REL vs control) and, for the treatment and relapse samples, with diagnosis (T1, T2, REL vs DE). Tumor cells have no control, so for them only the comparisons with DE apply. The shift is measured on **samples**, not cells: the median solidity of each sample (samples with at least `r params$min_cells` cells of the group), then the difference between the medians of these sample medians (Δ, shown × 1000), with a Wilcoxon rank-sum test on the sample medians (at least 3 samples on each side; BH-adjusted over all tests of a level; * q < 0.05, ** q < 0.01, *** q < 0.001). Samples of the same patient at different timepoints are treated as independent here, so this is an overview, not a paired analysis. Rows are ordered by the mean Δ of T1 and T2 vs control (vs DE when there is no control). The tables also give the pooled-cell medians and the shift of the 10th percentile (left tail). Output: `plots/08_solidity_by_celltype/` (one page per metacluster / cell type in the multi-page PDFs) and `tables/08_solidity_by_celltype/` (`solidity_by_timepoint_per_*.csv`: cells, samples and medians per group and BM sample type; `solidity_shift_per_*.csv`: every comparison, ordered by the treatment shift).
+
+## Load libraries and data
+```{r load}
+library(SpatialExperiment)
+library(dplyr)
+library(ggplot2)
+for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_code.R", "../analysis/00_MapMet_color_code.R"))
+  if (file.exists(mapmet_cc_path)) { source(mapmet_cc_path); break }
+
+spe <- readRDS(file.path(params$output, "rds", "spe_04_phenotyping.rds"))
+stopifnot("solidity" %in% colnames(colData(spe)))
+tp_levels <- union(intersect(TIMEPOINT_LEVELS, unique(spe$timepoint)), sort(unique(spe$timepoint)))
+```
+
+
+## Data
+
+```{r solidity-data}
+min_cells_sol <- params$min_cells
+sol_dir  <- plot_dir
+gran_all <- "granulocytes (all states)"
+
+sd_all <- data.frame(solidity    = as.numeric(spe$solidity),
+                     timepoint   = factor(spe$timepoint, levels = tp_levels),
+                     fm_id       = as.character(spe$fm_id),
+                     metacluster = as.character(spe$metacluster),
+                     celltype    = ifelse(as.character(spe$celltype) %in% GRANULOCYTE_STATES, gran_all,
+                                          as.character(spe$celltype)),
+                     stringsAsFactors = FALSE)
+sd_all <- sd_all[!is.na(sd_all$solidity) & !is.na(sd_all$timepoint), ]
+
+mc_levels <- c(intersect(names(COL_METACLUSTER), unique(sd_all$metacluster)),
+               sort(setdiff(unique(sd_all$metacluster), names(COL_METACLUSTER))))
+# display order of 04 (celltype_ordered), granulocyte states pooled
+ct_order  <- if ("celltype_ordered" %in% colnames(colData(spe))) levels(spe$celltype_ordered) else sort(unique(as.character(spe$celltype)))
+ct_levels <- unique(ifelse(ct_order %in% GRANULOCYTE_STATES, gran_all, ct_order))
+ct_levels <- c(ct_levels, sort(setdiff(unique(sd_all$celltype), ct_levels)))
+col_groups <- c(metadata(spe)$color_vectors$col_metacluster, metadata(spe)$color_vectors$col_celltype)
+col_groups[gran_all] <- metadata(spe)$color_vectors$col_metacluster[["granulocytes"]]
+
+sol_thr  <- data.frame(x = unname(GRANULOCYTE_THRESHOLDS))
+sol_x_lo <- max(0, stats::quantile(sd_all$solidity, 0.001, names = FALSE) - 0.01)
+
+# Histogram per BM sample type of one group (rows = BM sample types)
+sol_hist <- function(dd, title, fill_col) {
+  st <- dd %>% group_by(timepoint) %>% summarise(n = n(), median = median(solidity), .groups = "drop")
+  ref <- st$median[st$timepoint == "control"]
+  st$label <- paste0(" n = ", format(st$n, big.mark = ",", trim = TRUE), ", median = ", sprintf("%.3f", st$median),
+                     if (length(ref)) ifelse(st$timepoint == "control", "",
+                                             sprintf(", vs control %+.3f", st$median - ref)) else "")
+  ggplot(dd, aes(solidity)) +
+    geom_histogram(binwidth = 0.0025, boundary = GRANULOCYTE_THRESHOLDS[["myeloblast"]],
+                   fill = fill_col, colour = NA) +
+    geom_vline(data = sol_thr, aes(xintercept = x), linetype = "dashed", linewidth = 0.3, colour = "grey40") +
+    geom_vline(data = st, aes(xintercept = median), linetype = "dotted", linewidth = 0.5, colour = "firebrick") +
+    geom_text(data = st, aes(x = sol_x_lo, y = Inf, label = label), inherit.aes = FALSE,
+              hjust = 0, vjust = 1.3, size = 2.6) +
+    facet_wrap(~ timepoint, ncol = 1, scales = "free_y", strip.position = "right", drop = TRUE) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.25))) +
+    coord_cartesian(xlim = c(sol_x_lo, 1)) +
+    labs(x = "solidity (nuclear roundness)", y = "cells", title = title,
+         subtitle = "dashed: granulocyte maturity thresholds; dotted red: median of the panel") +
+    theme_classic(base_size = 10) +
+    theme(strip.text.y.right = element_text(angle = 0, hjust = 0))
+}
+```
+
+## Histograms per metacluster and cell type
+
+One page per metacluster (`solidity_by_timepoint_per_metacluster.pdf`) and per cell type (`solidity_by_timepoint_per_celltype.pdf`), and all metaclusters side by side (`solidity_by_timepoint_all_metaclusters.pdf`, shown below).
+
+```{r solidity-histograms, fig.width = 12, fig.height = 8}
+# One page per group in a multi-page PDF
+sol_pages <- function(col, levels_, file) {
+  path <- file.path(sol_dir, paste0(date_prefix, "_", file))
+  pdf(path, width = 9, height = 1.3 * nlevels(droplevels(sd_all$timepoint)) + 1.5)
+  for (g in levels_) {
+    dd <- sd_all[sd_all[[col]] == g, ]
+    if (!nrow(dd)) next
+    print(sol_hist(dd, paste0(g, " (", format(nrow(dd), big.mark = ",", trim = TRUE), " cells): solidity per BM sample type"),
+                   if (!is.na(col_groups[g])) col_groups[[g]] else "grey50"))
+  }
+  dev.off()
+  message("Saved: ", path)
+}
+sol_pages("metacluster", mc_levels, "solidity_by_timepoint_per_metacluster.pdf")
+sol_pages("celltype",    ct_levels, "solidity_by_timepoint_per_celltype.pdf")
+
+# All metaclusters side by side (columns = metaclusters, rows = BM sample types)
+mc_dat <- sd_all; mc_dat$metacluster <- factor(mc_dat$metacluster, levels = mc_levels)
+mc_st  <- mc_dat %>% group_by(metacluster, timepoint) %>% summarise(median = median(solidity), .groups = "drop")
+p_mc_grid <- ggplot(mc_dat, aes(solidity, fill = metacluster)) +
+  geom_histogram(binwidth = 0.0025, boundary = GRANULOCYTE_THRESHOLDS[["myeloblast"]], colour = NA) +
+  geom_vline(data = sol_thr, aes(xintercept = x), linetype = "dashed", linewidth = 0.25, colour = "grey40") +
+  geom_vline(data = mc_st, aes(xintercept = median), linetype = "dotted", linewidth = 0.4, colour = "firebrick") +
+  geom_text(data = mc_st, aes(x = sol_x_lo, y = Inf, label = sprintf(" %.3f", median)), inherit.aes = FALSE,
+            hjust = 0, vjust = 1.3, size = 2.3) +
+  facet_grid(timepoint ~ metacluster, scales = "free_y") +
+  scale_fill_manual(values = col_groups, guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.3))) +
+  coord_cartesian(xlim = c(sol_x_lo, 1)) +
+  labs(x = "solidity (nuclear roundness)", y = "cells",
+       title = "Solidity per BM sample type and metacluster",
+       subtitle = "dashed: granulocyte maturity thresholds; dotted red and number: median of the panel") +
+  theme_classic(base_size = 9) +
+  theme(strip.text.x = element_text(size = 7), axis.text.x = element_text(size = 6, angle = 45, hjust = 1))
+print(p_mc_grid)
+save_plot(p_mc_grid, "solidity_by_timepoint_all_metaclusters.pdf",
+          width = 1.9 * length(mc_levels) + 1.5, height = 1.3 * nlevels(droplevels(sd_all$timepoint)) + 1.5)
+
+```
+
+## Overview: strongest shifts
+
+Heatmaps of the shift per metacluster and per cell type (`solidity_shift_overview_<level>.pdf`), and the 15 largest shifts of each level.
+
+```{r solidity-overview, fig.width = 8, fig.height = 9}
+# --- Overview: shift of the sample medians vs control and vs DE -------------
+sol_comps <- list(c("DE", "control"), c("T1", "control"), c("T2", "control"), c("REL", "control"),
+                  c("T1", "DE"), c("T2", "DE"), c("REL", "DE"))
+sol_shift <- function(col) {
+  d   <- sd_all; d$group <- d[[col]]
+  smp <- d %>% group_by(group, timepoint, fm_id) %>%
+    summarise(n = n(), med = median(solidity), .groups = "drop") %>% filter(n >= min_cells_sol)
+  per_tp <- d %>% group_by(group, timepoint) %>%
+    summarise(n_cells = n(), median_cells = median(solidity),
+              q10_cells = stats::quantile(solidity, 0.1, names = FALSE), .groups = "drop") %>%
+    left_join(smp %>% group_by(group, timepoint) %>%
+                summarise(n_samples = n(), median_of_sample_medians = median(med), .groups = "drop"),
+              by = c("group", "timepoint"))
+  comp <- do.call(rbind, lapply(unique(d$group), function(g) do.call(rbind, lapply(sol_comps, function(cp) {
+    a  <- smp$med[smp$group == g & smp$timepoint == cp[1]]
+    b  <- smp$med[smp$group == g & smp$timepoint == cp[2]]
+    pa <- per_tp[per_tp$group == g & per_tp$timepoint == cp[1], ]
+    pb <- per_tp[per_tp$group == g & per_tp$timepoint == cp[2], ]
+    data.frame(group = g, timepoint = cp[1], reference = cp[2],
+               n_samples = length(a), n_samples_reference = length(b),
+               delta_median_samples = if (length(a) && length(b)) median(a) - median(b) else NA_real_,
+               delta_median_cells   = if (nrow(pa) && nrow(pb)) pa$median_cells - pb$median_cells else NA_real_,
+               delta_q10_cells      = if (nrow(pa) && nrow(pb)) pa$q10_cells - pb$q10_cells else NA_real_,
+               p = if (length(a) >= 3 && length(b) >= 3) stats::wilcox.test(a, b, exact = FALSE)$p.value else NA_real_)
+  }))))
+  comp$q <- p.adjust(comp$p, method = "BH")
+  # treatment shift: mean delta of T1 and T2 vs control (vs DE without control)
+  shift <- sapply(split(comp, comp$group), function(x) {
+    v <- x$delta_median_samples[x$timepoint %in% c("T1", "T2") & x$reference == "control"]
+    if (all(is.na(v))) v <- x$delta_median_samples[x$timepoint %in% c("T1", "T2") & x$reference == "DE"]
+    if (all(is.na(v))) NA_real_ else mean(v, na.rm = TRUE)
+  })
+  comp$treatment_shift <- unname(shift[comp$group])
+  list(per_timepoint = per_tp, comparisons = comp)
+}
+sig_stars <- function(q) ifelse(is.na(q), "", ifelse(q < 0.001, "***", ifelse(q < 0.01, "**", ifelse(q < 0.05, "*", ""))))
+sol_heatmap <- function(comp, what) {
+  ord <- comp %>% distinct(group, treatment_shift) %>% arrange(desc(treatment_shift), group)
+  comp$group <- factor(comp$group, levels = ord$group)   # most negative shift at the top
+  comp$col   <- factor(comp$timepoint, levels = c("DE", "T1", "T2", "REL"))
+  comp$reference <- factor(paste("vs", comp$reference), levels = c("vs control", "vs DE"))
+  comp$label <- ifelse(is.na(comp$delta_median_samples), "",
+                       paste0(sprintf("%+.1f", 1000 * comp$delta_median_samples), sig_stars(comp$q)))
+  lim <- 1000 * max(abs(comp$delta_median_samples), na.rm = TRUE)
+  ggplot(comp, aes(col, group, fill = 1000 * delta_median_samples)) +
+    geom_tile(colour = "white") +
+    geom_text(aes(label = label), size = 2.5) +
+    facet_grid(~ reference, scales = "free_x", space = "free_x") +
+    scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", midpoint = 0,
+                         limits = c(-lim, lim), na.value = "grey92", name = "delta median\nsolidity\n(x 1000)") +
+    labs(x = NULL, y = NULL,
+         title = paste0("Shift of the median solidity per ", what, " (sample medians)"),
+         subtitle = paste0("delta of the median of the sample medians (samples with >= ", min_cells_sol,
+                           " cells), x 1000; Wilcoxon on the sample medians, BH: * q < 0.05, ** < 0.01, *** < 0.001\n",
+                           "rows: most negative mean shift at T1 / T2 at the top; grey: not enough samples")) +
+    theme_minimal(base_size = 9) +
+    theme(panel.grid = element_blank(), plot.subtitle = element_text(size = 7))
+}
+
+for (lv in c("metacluster", "celltype")) {
+  res <- sol_shift(lv)
+  write.csv(res$per_timepoint, file.path(table_dir, paste0("solidity_by_timepoint_per_", lv, ".csv")), row.names = FALSE)
+  write.csv(res$comparisons[order(res$comparisons$treatment_shift, res$comparisons$group), ],
+            file.path(table_dir, paste0("solidity_shift_per_", lv, ".csv")), row.names = FALSE)
+  p_hm <- sol_heatmap(res$comparisons, lv)
+  print(p_hm)
+  save_plot(p_hm, paste0("solidity_shift_overview_", lv, ".pdf"), width = 7.5,
+            height = 0.22 * length(unique(res$comparisons$group)) + 2)
+  top <- res$comparisons %>% filter(!is.na(delta_median_samples)) %>%
+    arrange(desc(abs(delta_median_samples))) %>% head(15) %>%
+    transmute(group, comparison = paste(timepoint, "vs", reference), n_samples, n_samples_reference,
+              `delta x 1000 (samples)` = round(1000 * delta_median_samples, 1),
+              `delta x 1000 (cells)` = round(1000 * delta_median_cells, 1),
+              `delta q10 x 1000 (cells)` = round(1000 * delta_q10_cells, 1), q = signif(q, 2))
+  print(knitr::kable(top, row.names = FALSE, caption = paste0("Strongest solidity shifts per ", lv, " (top 15 by |delta|)")))
+}
+```
