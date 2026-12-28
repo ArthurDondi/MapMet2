@@ -58,7 +58,7 @@ plot_cluster_bubble <- function(cluster_col, save_name,
                                 group_col       = NULL,
                                 group_colors    = NULL,
                                 ncells_break_at = "auto",
-                                ncells_scale    = c("break", "log"),
+                                ncells_scale    = "break",
                                 ncells_max_above = 3,
                                 ncells_break_exclude = NULL,
                                 column_title    = "",
@@ -66,9 +66,10 @@ plot_cluster_bubble <- function(cluster_col, save_name,
                                 plot_height     = 14,
                                 barplot_height  = NULL) {
   annotation_level <- match.arg(annotation_level)
-  # One figure per scale of the cell-count barplots: "break" (linear axis, with
-  # an axis break when a few bars dominate) is saved as save_name, "log"
-  # (log10(count + 1) axis) as save_name with "_log" before ".pdf".
+  # Scale of the cell-count barplots: "break" (default; linear axis, with an
+  # axis break when a few bars dominate), saved as save_name. "log" (log10(count
+  # + 1) axis) is no longer drawn by default; ncells_scale = c("break", "log")
+  # draws both, the log one as save_name with "_log" before ".pdf".
   ncells_scale <- unique(match.arg(ncells_scale, c("break", "log"), several.ok = TRUE))
   if (length(ncells_scale) > 1) {
     args <- mget(names(formals(sys.function())), envir = environment())
