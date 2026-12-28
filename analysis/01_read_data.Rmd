@@ -417,6 +417,120 @@ save_plot(p_cohort_ids, "cohort_overview_with_IDs.pdf",
           width = max(12, 3.5 + 0.2 * nrow(cohort)), height = sum(heights) + pid_h + 0.6)
 ```
 
+# Age at each BM sample type {#age-by-timepoint}
+
+B cells (and their precursors) are more abundant in the BM of young children, so differences between BM sample types could partly reflect the age of the patients when they were sampled. We check (1) which age information the metadata holds, (2) the age at diagnosis of the patients sampled at each BM sample type (the patients differ between the sample types, e.g. relapse patients) and (3) the age at sampling.
+
+The metadata has `age_at_diag` per patient (`patient_spec_clinical`). When `sample_spec_metadata` has its own age column (name starting with `age`), it is used as the age at sampling. Otherwise the age at sampling is **estimated** from the year in the sample ID (`11-136` -> 2011, as `spe$year`): age at sampling ≈ `age_at_diag` + 12 × (sample year − diagnosis year), with the diagnosis year = the year of the patient's earliest DE sample in the metadata (BM or primary tumor). This has a resolution of one year (± 12 months) and is `NA` for patients without a DE sample in the metadata; ages are in the unit of `age_at_diag` (months, as in the cohort overview).
+
+```{r age-columns}
+# 1. Columns of the three metadata sheets that could hold an age or a date
+#    (names and how many values are filled only; values are not printed)
+age_like <- function(df, sheet) {
+  cols <- grep("(^|_|\\.)(age|dob|birth|date|month|year|day)", names(df), ignore.case = TRUE, value = TRUE)
+  if (!length(cols)) return(NULL)
+  data.frame(sheet = sheet, column = cols,
+             filled = vapply(cols, function(cn) sum(!is.na(df[[cn]]) & as.character(df[[cn]]) != ""), integer(1)),
+             rows = nrow(df), row.names = NULL)
+}
+knitr::kable(rbind(age_like(sample_spec_metadata, "sample_spec_metadata"),
+                   age_like(patient_spec_clinical, "patient_spec_clinical"),
+                   age_like(patient_spec_genetic, "patient_spec_genetic")),
+             caption = "Metadata columns with an age / date-like name (Staining_date / IMC_date are processing dates)")
+```
+
+```{r age-by-timepoint, fig.width = 12, fig.height = 4}
+table_dir <- file.path(params$output, "tables/01_read_data")
+dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+
+# sample-level age column, if any (e.g. "age_at_sampling")
+age_sample_col <- grep("^age", names(sample_spec_metadata), ignore.case = TRUE, value = TRUE)[1]
+
+sid_year <- function(x) suppressWarnings(2000 + as.integer(str_extract(as.character(x), "^[0-9]+")))
+# diagnosis year: earliest DE sample of the patient (any tissue)
+diag_year <- meta %>%
+  filter(Timepoint == "DE") %>%
+  mutate(y = sid_year(Sample_ID)) %>%
+  group_by(Patient_ID) %>%
+  summarise(diag_year = suppressWarnings(min(y, na.rm = TRUE)), .groups = "drop") %>%
+  mutate(diag_year = ifelse(is.finite(diag_year), diag_year, NA))
+
+rois_per_sample <- tapply(as.character(spe$sample_id), as.character(spe$fm_id), function(x) length(unique(x)))
+age_tab <- as.data.frame(colData(spe)) %>%
+  distinct(fm_id, patient_id, timepoint) %>%
+  mutate(n_ROIs = as.integer(rois_per_sample[fm_id]))
+age_tab$age_at_diag      <- suppressWarnings(as.numeric(
+  meta$age_at_diag[match(paste(age_tab$fm_id, "BM"), paste(meta$Sample_ID, meta$Tissue))]))
+age_tab$sample_year      <- sid_year(age_tab$fm_id)
+age_tab$diag_year        <- diag_year$diag_year[match(age_tab$patient_id, diag_year$Patient_ID)]
+age_tab$years_since_diag <- age_tab$sample_year - age_tab$diag_year
+age_tab$age_at_sample_est <- age_tab$age_at_diag + 12 * age_tab$years_since_diag
+if (!is.na(age_sample_col)) {
+  age_tab$age_at_sample_meta <- suppressWarnings(as.numeric(sample_spec_metadata[[age_sample_col]][
+    match(paste(age_tab$fm_id, "BM"), paste(sample_spec_metadata$Sample_ID, sample_spec_metadata$Tissue))]))
+  message("Age at sampling taken from sample_spec_metadata$", age_sample_col)
+}
+age_tab$age_at_sample <- if (!is.na(age_sample_col)) age_tab$age_at_sample_meta else age_tab$age_at_sample_est
+age_src <- if (!is.na(age_sample_col)) paste0("sample_spec_metadata$", age_sample_col) else
+  "estimated: age_at_diag + 12 x (sample year - diagnosis year)"
+
+tp_age <- intersect(TIMEPOINT_LEVELS, unique(age_tab$timepoint))
+age_tab$timepoint <- factor(age_tab$timepoint, levels = union(tp_age, unique(age_tab$timepoint)))
+age_tab <- age_tab[order(age_tab$timepoint, age_tab$patient_id, age_tab$fm_id), ]
+write.csv(age_tab, file.path(table_dir, "age_per_sample.csv"), row.names = FALSE)
+
+age_sum <- age_tab %>%
+  group_by(timepoint) %>%
+  summarise(samples = n(), patients = n_distinct(patient_id),
+            age_diag_known = sum(!is.na(age_at_diag)),
+            age_diag_median = median(age_at_diag, na.rm = TRUE),
+            age_diag_IQR = paste(round(quantile(age_at_diag, c(.25, .75), na.rm = TRUE)), collapse = "-"),
+            years_since_diag_median = median(years_since_diag, na.rm = TRUE),
+            age_sample_known = sum(!is.na(age_at_sample)),
+            age_sample_median = median(age_at_sample, na.rm = TRUE),
+            age_sample_IQR = paste(round(quantile(age_at_sample, c(.25, .75), na.rm = TRUE)), collapse = "-"),
+            .groups = "drop")
+knitr::kable(age_sum, digits = 1,
+             caption = paste0("Age per BM sample type (one row per BM sample; age at sampling: ", age_src, ")"))
+
+# Kruskal-Wallis across the patient BM sample types (samples of one patient
+# are not independent: indicative only)
+kw <- function(v) {
+  d <- age_tab[age_tab$timepoint %in% c("DE", "T1", "T2", "REL") & !is.na(age_tab[[v]]), ]
+  if (length(unique(d$timepoint)) < 2) return(NA_real_)
+  kruskal.test(d[[v]], droplevels(d$timepoint))$p.value
+}
+p_kw <- c(age_at_diag = kw("age_at_diag"), age_at_sample = kw("age_at_sample"))
+
+n_lab <- function(v) {
+  n <- tapply(!is.na(age_tab[[v]]), age_tab$timepoint, sum)
+  function(x) paste0(x, "\n(n=", n[x], ")")
+}
+age_box <- function(v, ylab, title) {
+  d <- age_tab[!is.na(age_tab[[v]]), ]
+  ggplot(d, aes(timepoint, .data[[v]])) +
+    geom_boxplot(aes(fill = timepoint), outlier.shape = NA, alpha = 0.7) +
+    geom_line(aes(group = patient_id), colour = "grey60", linewidth = 0.25, alpha = 0.6) +
+    geom_point(size = 0.8, alpha = 0.7) +
+    scale_fill_manual(values = COL_TIMEPOINT, guide = "none", drop = FALSE) +
+    scale_x_discrete(labels = n_lab(v), drop = FALSE) +
+    labs(x = NULL, y = ylab, title = title) +
+    theme_bw(base_size = 9) + theme(plot.title = element_text(size = 9))
+}
+p_age_tp <- age_box("age_at_diag", "age at diagnosis [months]",
+                    paste0("Age at diagnosis of the patients sampled\n(Kruskal-Wallis DE/T1/T2/REL p = ",
+                           signif(p_kw[["age_at_diag"]], 2), ")")) +
+  age_box("years_since_diag", "sample year - diagnosis year",
+          "Years since diagnosis (from the sample-ID years)") +
+  age_box("age_at_sample", "age at sampling [months]",
+          paste0("Age at sampling", if (is.na(age_sample_col)) " (estimated, +/- 12 months)" else "",
+                 "\n(Kruskal-Wallis DE/T1/T2/REL p = ", signif(p_kw[["age_at_sample"]], 2), ")"))
+p_age_tp
+save_plot(p_age_tp, "age_by_timepoint.pdf", width = 12, height = 4)
+```
+
+Grey lines join the samples of one patient. The table `tables/01_read_data/age_per_sample.csv` lists, per BM sample, the age at diagnosis, the sample and diagnosis years, the (estimated) age at sampling and the number of ROIs; [05.2](05.2_BM_DA.html) plots the B-cell abundance against it.
+
 ## Save object
 
 Finally, the generated SPE object can be saved for further downstream processing and analysis.

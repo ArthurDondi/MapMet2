@@ -463,6 +463,8 @@ report_skipped(skipped, "per-cluster")
 
 As in MapMetSC, phenograph clusters that mix two cell types are split into two components by a Gaussian mixture model on selected markers. Here, in the k = 15 clustering, cluster 39 is split on MPO, CD15, GD2 and CD56, and cluster 32 on CD14 and CD274 (PD-L1); their second components get the next free k = 15 cluster numbers (39 first, then 32). The split is set in `subcluster_map` / `marker_map` below. For every k, `pg_clusters_k<k>` holds the final clusters (phenograph clusters plus the GMM subclusters).
 
+**Pooled splits** (`pooled_map`): a population spread over several clusters is retrieved by pooling these clusters and fitting one GMM on their cells, so that they share one threshold. The cells of the component with the highest mean of the `positive` marker get a new cluster number; all other cells keep their cluster. CD11c is expressed in k = 15 clusters 9, 32 (after its CD14 / CD274 split) and 2, so these three are pooled and split on CD11c: the CD11c+ cells form the next free k = 15 cluster (after the two splits above). Their split is shown below as CD11c histograms per source cluster, the number of cells moved per cluster and a single-cell heatmap. In the annotation workbook, the new cluster is added to annotate; the source clusters keep their annotation (comment `CD11c+ cells moved to <new> - check`).
+
 ```{r gmm-subclustering}
 set.seed(221228)
 
@@ -524,7 +526,6 @@ for (cl in names(subcluster_map)) {
               gmm_k, cl, paste(colnames(sub_mat), collapse = ", "), length(comp2), length(idx), new_cl),
       file = stderr())
 }
-colData(spe)[[gmm_col]] <- labs
 
 knitr::kable(data.frame(k = gmm_k, cluster = names(subcluster_map), new = unlist(subcluster_map),
                         markers = vapply(names(subcluster_map), function(cl) paste(marker_map[[cl]], collapse = " "), ""),
@@ -532,10 +533,69 @@ knitr::kable(data.frame(k = gmm_k, cluster = names(subcluster_map), new = unlist
                         cells_new     = vapply(unlist(subcluster_map), function(cl) sum(labs == cl), 0L)),
              row.names = FALSE, caption = "GMM subclustering (cells after the split)")
 
+# ---- Pooled splits: several clusters pooled, one GMM on their cells ----
+# clusters: source clusters (after the splits above); new: label of the
+# retrieved population (next free k = 15 number; keep existing entries first so
+# their numbers stay); markers: GMM markers (rowname prefixes); positive: the
+# marker whose highest-mean component is the retrieved population; G: number of
+# GMM components (only the highest one moves to `new`).
+pooled_map <- list(
+  "CD11c+" = list(clusters = c("9", "32", "2"), new = as.character(max_lab + 3L),
+                  markers = c("CD11c_"), positive = "CD11c_", G = 2)
+)
+
+pooled_diag <- list()   # per pooled split: cells, marker value, source cluster, retrieved yes/no
+for (nm in names(pooled_map)) {
+  pm  <- pooled_map[[nm]]
+  idx <- which(labs %in% pm$clusters)
+  if (length(idx) < 4) { message("Pooled split ", nm, ": fewer than 4 cells, skipped"); next }
+  sub_mat <- t(mat[, idx, drop = FALSE])
+  sub_mat <- sub_mat[, grep(paste0("^(", paste(pm$markers, collapse = "|"), ")"), colnames(sub_mat)), drop = FALSE]
+  pos_col <- grep(paste0("^", pm$positive), colnames(sub_mat), value = TRUE)[1]
+  if (!ncol(sub_mat) || is.na(pos_col))
+    stop("Pooled split ", nm, ": marker(s) ", paste(pm$markers, collapse = ", "), " not found among the clustering channels.")
+  ok      <- complete.cases(sub_mat)            # keep idx and the GMM rows aligned
+  idx     <- idx[ok]
+  sub_mat <- sub_mat[ok, apply(sub_mat[ok, , drop = FALSE], 2, var) > 0, drop = FALSE]
+  gmm_fit <- tryCatch(Mclust(scale(sub_mat), G = pm$G, verbose = FALSE), error = function(e) NULL)
+  if (is.null(gmm_fit)) { message("Pooled split ", nm, ": GMM failed, skipped"); next }
+
+  cls      <- gmm_fit$classification
+  comp_pos <- as.integer(names(which.max(tapply(sub_mat[, pos_col], cls, mean))))
+  moved    <- cls == comp_pos
+  pooled_diag[[nm]] <- data.frame(source = labs[idx], value = sub_mat[, pos_col],
+                                  retrieved = moved, marker = pos_col, new = pm$new)
+  labs[idx[moved]] <- pm$new
+  cat(sprintf("[04_phenotyping] Pooled GMM split '%s' of k = %d clusters %s on %s: %d of %d cells moved to %s\n",
+              nm, gmm_k, paste(pm$clusters, collapse = ", "), paste(colnames(sub_mat), collapse = ", "),
+              sum(moved), length(idx), pm$new), file = stderr())
+}
+colData(spe)[[gmm_col]] <- labs
+
+if (length(pooled_diag)) {
+  pooled_tab <- do.call(rbind, lapply(names(pooled_diag), function(nm) {
+    d <- pooled_diag[[nm]]
+    d %>% group_by(source) %>%
+      summarise(cells = n(), moved = sum(retrieved), pct_moved = round(100 * mean(retrieved), 1),
+                mean_marker_moved = mean(value[retrieved]), mean_marker_kept = mean(value[!retrieved]),
+                .groups = "drop") %>%
+      mutate(split = nm, marker = d$marker[1], new = d$new[1], .before = 1)
+  }))
+  print(knitr::kable(pooled_tab, digits = 3, row.names = FALSE,
+                     caption = "Pooled GMM splits: cells moved from each source cluster to the new cluster"))
+  write.csv(pooled_tab, file.path(table_dir, "gmm_pooled_splits.csv"), row.names = FALSE)
+}
+
+# Every GMM split as source cluster(s) -> new cluster (used by the annotation workbook)
+gmm_new_from <- c(setNames(as.list(names(subcluster_map)), unlist(subcluster_map, use.names = FALSE)),
+                  setNames(lapply(pooled_map, `[[`, "clusters"),
+                           vapply(pooled_map, `[[`, "", "new")))
+gmm_pooled_new <- vapply(pooled_map, `[[`, "", "new")
+
 # Colours of the final clusters per k: the subclustered k gets a fresh palette
 # (shared by the subcluster heatmaps, bubble plot and UMAP below); the others
 # keep their pre-subclustering colours.
-k_gmm <- if (length(subcluster_map)) gmm_k else integer(0)
+k_gmm <- if (length(gmm_new_from)) gmm_k else integer(0)
 for (k in k_values) {
   lv <- get_cluster_levels(colData(spe)[[paste0("pg_clusters_k", k)]])
   metadata(spe)$color_vectors[[paste0("col_pg_clusters_k", k)]] <- if (k %in% k_gmm) {
@@ -579,7 +639,53 @@ for (orig_cl in names(subcluster_map)) {
   )
   if (!is.na(reason)) skipped_sub[nrow(skipped_sub) + 1, ] <- c(fname, reason)
 }
+
+# Pooled splits: the source clusters and the retrieved population side by side
+for (nm in names(pooled_diag)) {
+  pm  <- pooled_map[[nm]]
+  idx <- which(colData(spe)[[gmm_col]] %in% c(pm$clusters, pm$new))
+  if (!length(idx)) next
+  rand_idx <- if (length(idx) > 8000) sample(idx, 8000) else idx
+  spe_cl   <- spe[, rand_idx]
+  lv       <- intersect(c(pm$clusters, pm$new), unique(colData(spe_cl)[[gmm_col]]))
+  spe_cl$subcluster <- factor(colData(spe_cl)[[gmm_col]], levels = lv)
+  fname  <- paste0("heatmap_pooled_k", gmm_k, "_", paste(pm$clusters, collapse = "_"), "_to_", pm$new, ".pdf")
+  reason <- safe_heatmap(
+    spe_cl[, order(spe_cl$subcluster)], fname,
+    cluster_cols = FALSE,
+    annot.by     = "subcluster",
+    annot.colors = unname(metadata(spe)$color_vectors[[paste0("col_", gmm_col)]][lv])
+  )
+  if (!is.na(reason)) skipped_sub[nrow(skipped_sub) + 1, ] <- c(fname, reason)
+}
 report_skipped(skipped_sub, "subcluster")
+```
+
+For each pooled split, the distribution of its `positive` marker (the value used by the GMM, before scaling) in every source cluster, filled by the GMM call (moved to the new cluster or kept):
+
+```{r pooled-split-histograms, fig.width = 10, fig.height = 3.5}
+for (nm in names(pooled_diag)) {
+  d <- pooled_diag[[nm]]
+  d$source <- factor(d$source, levels = pooled_map[[nm]]$clusters)
+  d$call   <- factor(ifelse(d$retrieved, paste0(nm, " -> ", d$new[1]), "kept"),
+                     levels = c(paste0(nm, " -> ", d$new[1]), "kept"))
+  n_lab <- d %>% group_by(source) %>%
+    summarise(label = paste0(sum(retrieved), " / ", n(), " moved (", round(100 * mean(retrieved), 1), "%)"),
+              .groups = "drop")
+  p <- ggplot(d, aes(value, fill = call)) +
+    geom_histogram(bins = 80, position = "stack") +
+    geom_text(data = n_lab, aes(x = Inf, y = Inf, label = label), inherit.aes = FALSE,
+              hjust = 1.05, vjust = 1.5, size = 3) +
+    facet_wrap(~ source, nrow = 1, scales = "free_y", labeller = label_both) +
+    scale_fill_manual(values = setNames(c("#D7301F", "grey70"), levels(d$call)), name = NULL) +
+    labs(x = paste0(d$marker[1], " (mean intensity, counts)"), y = "cells",
+         title = paste0("Pooled GMM split '", nm, "': k = ", gmm_k, " clusters ",
+                        paste(levels(d$source), collapse = ", "), " -> ", d$new[1])) +
+    theme_bw(base_size = 9) + theme(legend.position = "bottom")
+  print(p)
+  save_plot(p, paste0("gmm_pooled_k", gmm_k, "_", paste(levels(d$source), collapse = "_"), "_to_", d$new[1],
+                      "_histogram.pdf"), width = 10, height = 3.5)
+}
 ```
 
 For each k with GMM subclusters, the bubble plot and UMAP after subclustering:
@@ -837,22 +943,40 @@ if (file.exists(template_file)) {
 #    Written once the 'annotation' tab is filled, so that its annotation of the
 #    clusters that were not split can be carried over.
 template_annotated <- nrow(read_annotation(template_file)) > 0
-if (length(subcluster_map) && template_annotated) {
+if (length(gmm_new_from) && template_annotated) {
   if (file.exists(sub_file)) {
     # A split added since the workbook was written (its new subcluster has no
     # row yet): replace the rows of that cluster and add its subcluster, both to
-    # annotate; every other row - your annotation - is kept. A dated backup of
+    # annotate; every other row - your annotation - is kept. For a pooled split
+    # only the new cluster is added to annotate: its source clusters keep their
+    # annotation (and counts), with a comment to check them. A dated backup of
     # the previous workbook is written first.
     sub_sheets <- readxl::excel_sheets(sub_file)
     first <- as.data.frame(readxl::read_excel(sub_file, sheet = 1))
     first_ids <- trimws(as.character(first$cluster))
-    new_split <- names(subcluster_map)[!unlist(subcluster_map, use.names = FALSE) %in% first_ids]
+    new_split <- names(gmm_new_from)[!names(gmm_new_from) %in% first_ids]   # new clusters without a row
     if (length(new_split)) {
-      ids  <- c(new_split, unlist(subcluster_map[new_split], use.names = FALSE))
+      new_pooled <- intersect(new_split, gmm_pooled_new)
+      ids  <- c(unlist(gmm_new_from[setdiff(new_split, new_pooled)], use.names = FALSE), new_split)
       rows <- make_k_tab(gmm_k, gmm_col)
       rows <- rows[rows$cluster %in% ids, , drop = FALSE]
       rows$celltype <- NA_character_; rows$metacluster <- NA_character_
       rows$comments <- "GMM split - to annotate"
+      fresh <- make_k_tab(gmm_k, gmm_col)
+      count_cols <- intersect(grep("^(n_|pct_|transfer_)", colnames(fresh), value = TRUE), colnames(first))
+      if (!"comments" %in% colnames(first)) first$comments <- NA_character_
+      first$comments <- as.character(first$comments)
+      for (cl in new_pooled) {
+        rows$comments[rows$cluster == cl] <- paste0("pooled GMM split of ",
+                                                    paste(gmm_new_from[[cl]], collapse = ", "), " - to annotate")
+        # source clusters: annotation kept, counts updated, comment added
+        src <- which(first_ids %in% gmm_new_from[[cl]])
+        m   <- match(first_ids[src], fresh$cluster)
+        for (cn in count_cols) first[[cn]][src] <- fresh[[cn]][m]
+        old_c <- first$comments[src]
+        first$comments[src] <- paste0(ifelse(is.na(old_c) | old_c == "", "", paste0(old_c, "; ")),
+                                      names(pooled_map)[gmm_pooled_new == cl], " cells moved to ", cl, " - check")
+      }
       first <- first[!first_ids %in% ids, , drop = FALSE]
       for (cn in setdiff(colnames(rows), colnames(first))) first[[cn]] <- rep(NA, nrow(first))
       for (cn in setdiff(colnames(first), colnames(rows))) rows[[cn]]  <- rep(NA, nrow(rows))
@@ -864,7 +988,7 @@ if (length(subcluster_map) && template_annotated) {
       backup <- sub(".xlsx$", paste0("_backup_", format(Sys.time(), "%Y%m%d_%H%M%S"), ".xlsx"), sub_file)
       file.copy(sub_file, backup)
       writexl::write_xlsx(c(setNames(list(first), sub_sheets[1]), rest), sub_file)
-      message("New GMM split of cluster(s) ", paste(new_split, collapse = ", "), ": rows ",
+      message("New GMM split(s) into cluster(s) ", paste(new_split, collapse = ", "), ": rows ",
               paste(ids, collapse = ", "), " of ", sub_file, " reset for annotation (backup: ", backup, ")")
     } else {
       message("Keeping the existing annotation workbook ", sub_file)
@@ -876,7 +1000,9 @@ if (length(subcluster_map) && template_annotated) {
     old <- lapply(old, function(d) if (ncol(d)) d else data.frame(empty = character(0)))
 
     sub_tab   <- make_k_tab(gmm_k, gmm_col)
-    split_ids <- c(names(subcluster_map), unlist(subcluster_map, use.names = FALSE))
+    # split clusters and their subclusters are left empty; the source clusters
+    # of a pooled split keep their annotation (only the new cluster is empty)
+    split_ids <- c(names(subcluster_map), names(gmm_new_from))
     # carry over the annotation of the clusters that were not split
     prev <- old[[1]]
     if (nrow(prev) && all(c("k", "cluster", "celltype", "metacluster") %in% colnames(prev))) {
@@ -887,6 +1013,12 @@ if (length(subcluster_map) && template_annotated) {
       sub_tab$metacluster[keep] <- as.character(prev$metacluster[m[keep]])
     }
     sub_tab$comments[sub_tab$cluster %in% split_ids] <- "GMM split - to annotate"
+    for (cl in gmm_pooled_new) {
+      sub_tab$comments[sub_tab$cluster == cl] <- paste0("pooled GMM split of ",
+                                                        paste(gmm_new_from[[cl]], collapse = ", "), " - to annotate")
+      src <- sub_tab$cluster %in% gmm_new_from[[cl]] & !sub_tab$cluster %in% names(subcluster_map)
+      sub_tab$comments[src] <- paste0(names(pooled_map)[gmm_pooled_new == cl], " cells moved to ", cl, " - check")
+    }
     writexl::write_xlsx(c(list(annotations_after_subclustering = sub_tab), old), sub_file)
     message("Wrote annotation workbook: ", sub_file)
   }
@@ -905,7 +1037,7 @@ ann_file <- if (nzchar(params$annotation_file)) {
   if (!file.exists(params$annotation_file))
     stop("params$annotation_file not found: ", params$annotation_file)
   params$annotation_file
-} else if (length(subcluster_map) && file.exists(sub_file)) {
+} else if (length(gmm_new_from) && file.exists(sub_file)) {
   sub_file
 } else {
   template_file
@@ -969,10 +1101,10 @@ pending_text <- paste0(
   "Fill in the first tab '", first_tab, "' of\n  ", ann_file, "\nand run again.",
   if (identical(ann_file, sub_file))
     paste0(" It lists the k = ", gmm_k, " clusters after the GMM split (split clusters and their\n",
-           "subclusters: ", paste(c(names(subcluster_map), unlist(subcluster_map, use.names = FALSE)), collapse = ", "),
+           "subclusters: ", paste(unique(c(names(subcluster_map), names(gmm_new_from))), collapse = ", "),
            "; comment 'GMM split - to annotate'); fill the rows listed as empty above.")
   else paste0(" Copy the rows of the chosen k from its k tab into it.",
-              if (length(subcluster_map)) paste0("\nThe next run then writes ", sub_file,
+              if (length(gmm_new_from)) paste0("\nThe next run then writes ", sub_file,
                                                  " for the annotation after the GMM split.") else ""),
   if (is.null(annotation_gap) && transfer_ok && !identical(ann_file, sub_file))
     "\nOr use the transferred labels with MAPMET2_ANNOTATION_FALLBACK=transfer." else "",

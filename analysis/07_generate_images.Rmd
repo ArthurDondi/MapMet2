@@ -622,7 +622,7 @@ if (!length(ct_cells)) {
 
 ### Whole ROIs with `r params$ct_inv_celltype` cells
 
-Every ROI that contains cells of **`r params$ct_inv_celltype`** is drawn whole (one figure per ROI, numbered from the ROI with the most such cells), with every channel of the image as a grayscale tile (black = 0, white = the channel's 99.9th percentile in the ROI; same orientation as the images above, 1 image pixel = 1 output pixel = 1 µm). The first tile is the segmentation mask: all cells in grey, the `r params$ct_inv_celltype` cells in red. A CSV lists every ROI with cells of this type (cells, % of the cell type, % of the ROI). On every channel tile, each `r params$ct_inv_celltype` cell is outlined in red (its mask's inner border, so touching cells keep separate outlines). The header gives how many of all `r params$ct_inv_celltype` cells are in this ROI, what fraction of the ROI's cells they are, and the ROI's rank. Two PNGs per ROI are written to `plots/07_generate_images/celltype_<cell type>/`: `ROI<rank>_<ROI>_whole_ROI_all_channels_outlined.png` and the same without outlines (`..._plain.png`). They are full resolution (several thousand pixels wide), so they are not embedded in this report.
+Every ROI that contains cells of **`r params$ct_inv_celltype`** is drawn whole (one figure per ROI, numbered from the ROI with the most such cells), with every channel of the image as a grayscale tile (black = 0, white = the channel's 99.9th percentile in the ROI; same orientation as the images above, 1 image pixel = 1 output pixel = 1 µm). The first tile is the segmentation mask: all cells in grey, the `r params$ct_inv_celltype` cells in red. A CSV lists every ROI with cells of this type (cells, % of the cell type, % of the ROI). On every channel tile, each `r params$ct_inv_celltype` cell is outlined in red (its mask's inner border, so touching cells keep separate outlines). The header gives how many of all `r params$ct_inv_celltype` cells are in this ROI, what fraction of the ROI's cells they are, the ROI's rank, and how many ROIs its sample has in the dataset (with their ROI numbers) and how many of them contain cells of this type (also in the CSV, columns `n_ROIs_sample`, `n_ROIs_sample_with_celltype`, `ROIs_sample`, and in the per-sample table below). Two PNGs per ROI are written to `plots/07_generate_images/celltype_<cell type>/`: `ROI<rank>_<ROI>_whole_ROI_all_channels_outlined.png` and the same without outlines (`..._plain.png`). They are full resolution (several thousand pixels wide), so they are not embedded in this report.
 
 ```{r celltype-roi, eval = nzchar(params$ct_inv_celltype) && isTRUE(params$ct_inv_roi)}
 ct_name  <- params$ct_inv_celltype
@@ -640,6 +640,21 @@ if (!any(is_ct)) {
                         pct_of_celltype = round(100 * as.integer(roi_ct) / sum(is_ct), 1),
                         n_cells_ROI = as.integer(roi_all[names(roi_ct)]),
                         pct_of_ROI = round(100 * as.integer(roi_ct) / as.integer(roi_all[names(roi_ct)]), 1))
+  # all ROIs of each sample in the dataset (with or without cells of this type)
+  rois_of_sample <- tapply(as.character(spe$sample_id), as.character(spe$fm_id), function(x) sort(unique(x)))
+  roi_num <- function(r) sub("^.*_", "", r)   # ROI number at the end of the image name
+  roi_df$n_ROIs_sample <- vapply(roi_df$fm_id, function(f) length(rois_of_sample[[f]]), integer(1))
+  roi_df$n_ROIs_sample_with_celltype <- vapply(roi_df$fm_id, function(f) sum(roi_df$fm_id == f), integer(1))
+  roi_df$ROIs_sample <- vapply(roi_df$fm_id, function(f) paste(roi_num(rois_of_sample[[f]]), collapse = " "), "")
+  smp_df <- do.call(rbind, lapply(split(roi_df, factor(roi_df$fm_id, levels = unique(roi_df$fm_id))), function(d)
+    data.frame(fm_id = d$fm_id[1], patient_id = d$patient_id[1], timepoint = d$timepoint[1],
+               n_celltype = sum(d$n_celltype), n_ROIs_sample = d$n_ROIs_sample[1],
+               n_ROIs_with_celltype = nrow(d), ROIs_sample = d$ROIs_sample[1],
+               ROIs_with_celltype = paste(roi_num(d$ROI), collapse = " "))))
+  smp_df <- smp_df[order(-smp_df$n_celltype), ]
+  print(knitr::kable(smp_df, row.names = FALSE,
+                     caption = paste0("Samples with ", ct_name, " cells: all their ROIs in the dataset ",
+                                      "(ROI numbers) and those with cells of this type")))
   print(knitr::kable(head(roi_df, 10), row.names = FALSE,
                      caption = paste0("ROIs with the most ", ct_name, " cells (", sum(is_ct), " cells in ",
                                       nrow(roi_df), " ROIs of ", length(unique(spe$fm_id[is_ct])), " samples of ",
@@ -695,7 +710,9 @@ if (!any(is_ct)) {
              "they are ", top$n_celltype, " of its ", top$n_cells_ROI, " cells (", top$pct_of_ROI, "%). ",
              ct_name, " cells are found in ", nrow(roi_df), " ROI(s) of ", length(unique(spe$fm_id[is_ct])), " sample(s) of ",
              length(unique(spe$patient_id[is_ct])), " patient(s)",
-             "; this ROI ranks ", ri, " of ", nrow(roi_df), " by number of these cells."),
+             "; this ROI ranks ", ri, " of ", nrow(roi_df), " by number of these cells. ",
+             "Sample ", top$fm_id, " has ", top$n_ROIs_sample, " ROI(s) in the dataset (", top$ROIs_sample, "), ",
+             top$n_ROIs_sample_with_celltype, " of them with ", ct_name, " cells."),
       "Grayscale: 0 to the channel's 99.9th percentile in this ROI. Red outline: the ROI's cells of this cell type.")
     # wrap the header to the figure width (about 13 px per character at 12 pt, 150 dpi)
     head_lines <- lapply(header, strwrap, width = max(40, floor(tot_w / 13)))

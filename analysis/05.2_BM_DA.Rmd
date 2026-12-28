@@ -502,6 +502,99 @@ for (lvl_name in names(levels_cfg)) {
 }
 ```
 
+## Abundance per BM sample type with the DA tests
+
+The same boxplots as above (one panel per cluster, one box per BM sample type, % of the cells of the level's compartment per sample, all samples), annotated on top with the timepoint comparisons tested above: `r paste(names(Filter(function(cmp) cmp$var == "timepoint" && !isTRUE(cmp$paired), comparisons)), collapse = ", ")`. Each bracket joins the two BM sample types of a comparison and gives its BH-adjusted p-value (`testDA_voom`, `DA_BM_results.csv`): `p_adj` and stars (`***` < 0.001, `**` < 0.01, `*` < 0.05, `.` < `r params$fdr`) when p_adj < `r params$fdr`, `ns` otherwise, `n.t.` when the cluster was not tested (filtered out by `testDA_voom`'s `min_cells` / `min_samples`). One figure per level and design: `unpaired/abundance_by_timepoint_DA_<level>.pdf` (the unpaired tests, all samples) and `paired_only/abundance_by_timepoint_DA_<level>.pdf` (the p-values of the paired-only tests; the boxes still show all samples, the paired tests use only the patients sampled at both timepoints).
+
+```{r abundance-by-timepoint-da, fig.width=14, fig.height=14}
+# timepoint comparisons of each design (logFC = log2(g2 / g1))
+tp_cmps <- Filter(function(cmp) cmp$var == "timepoint", comparisons)
+bracket_label <- function(p) ifelse(is.na(p), "n.t.", ifelse(p < params$fdr, paste0(signif(p, 2), " ", stars(p)), "ns"))
+
+for (des in c("unpaired", "paired_only")) {
+  cmps <- tp_cmps[vapply(tp_cmps, design_of, "") == des]
+  if (!length(cmps)) next
+  for (lvl_name in names(levels_cfg)) {
+    lvl <- levels_cfg[[lvl_name]]
+    d <- cells
+    if (!is.null(lvl$compartment)) d <- d[as.character(d$metacluster) %in% lvl$compartment, ]
+    d$cluster_id <- droplevels(d[[lvl$var]])
+    d <- d[!is.na(d$cluster_id), ]
+    n_comp <- table(d$fm_id)
+    keep   <- names(n_comp)[n_comp >= params$min_cells_compartment]
+    d <- d[d$fm_id %in% keep, ]
+    if (!nrow(d)) next
+    counts <- table(factor(d$fm_id, levels = keep), d$cluster_id)
+    freq <- as.data.frame(as.table(100 * counts / rowSums(counts)), stringsAsFactors = FALSE)
+    colnames(freq) <- c("fm_id", "cluster_id", "Freq")
+    freq$timepoint  <- factor(samples[freq$fm_id, "timepoint"], levels = tp_present)
+    freq$cluster_id <- factor(freq$cluster_id, levels = levels(d$cluster_id))
+    tp_lvl <- levels(droplevels(freq$timepoint))
+    freq$timepoint <- factor(as.character(freq$timepoint), levels = tp_lvl)
+    n_s <- table(factor(samples[keep, "timepoint"], levels = tp_lvl))
+
+    # brackets: the comparisons run at this level, both groups on the axis
+    res_l <- da_results[da_results$level == lvl_name & da_results$design == des &
+                        da_results$comparison %in% names(cmps), ]
+    br <- do.call(rbind, lapply(names(cmps), function(nm) {
+      cmp <- cmps[[nm]]
+      if (!all(c(cmp$g1, cmp$g2) %in% tp_lvl) || !nm %in% res_l$comparison) return(NULL)
+      r <- res_l[res_l$comparison == nm, ]
+      data.frame(comparison = nm, cluster_id = levels(freq$cluster_id),
+                 x1 = match(cmp$g1, tp_lvl), x2 = match(cmp$g2, tp_lvl),
+                 p_adj = r$p_adj[match(levels(freq$cluster_id), r$cluster_id)])
+    }))
+    if (is.null(br) || !nrow(br)) next
+    br$label <- bracket_label(br$p_adj)
+    # stack the brackets: shortest span lowest, then from left to right; a
+    # bracket shares a row with the ones it does not overlap or touch
+    br <- br[order(abs(br$x2 - br$x1), pmin(br$x1, br$x2)), ]
+    spans <- unique(data.frame(comparison = br$comparison, a = pmin(br$x1, br$x2), b = pmax(br$x1, br$x2)))
+    spans$row <- 0L
+    for (i in seq_len(nrow(spans))) {
+      r <- 1L
+      while (any(spans$row[seq_len(i - 1)] == r &
+                 spans$a[seq_len(i - 1)] <= spans$b[i] & spans$a[i] <= spans$b[seq_len(i - 1)])) r <- r + 1L
+      spans$row[i] <- r
+    }
+    br$row <- spans$row[match(br$comparison, spans$comparison)]
+    ymax <- tapply(freq$Freq, freq$cluster_id, max, na.rm = TRUE)
+    ymax[!is.finite(ymax) | ymax <= 0] <- 1
+    br$step <- 0.12 * ymax[br$cluster_id]
+    br$y    <- ymax[br$cluster_id] + br$row * br$step
+    br$tip  <- 0.25 * br$step
+    br$xl <- pmin(br$x1, br$x2) + 0.05; br$xr <- pmax(br$x1, br$x2) - 0.05
+    br$cluster_id <- factor(br$cluster_id, levels = levels(freq$cluster_id))
+
+    p <- ggplot(freq, aes(timepoint, Freq)) +
+      geom_boxplot(aes(fill = timepoint), outlier.shape = NA, alpha = 0.7) +
+      geom_jitter(width = 0.15, height = 0, size = 0.5, alpha = 0.6) +
+      geom_segment(data = br, aes(x = xl, xend = xr, y = y, yend = y), inherit.aes = FALSE, linewidth = 0.3) +
+      geom_segment(data = br, aes(x = xl, xend = xl, y = y - tip, yend = y), inherit.aes = FALSE, linewidth = 0.3) +
+      geom_segment(data = br, aes(x = xr, xend = xr, y = y - tip, yend = y), inherit.aes = FALSE, linewidth = 0.3) +
+      geom_text(data = br, aes(x = (xl + xr) / 2, y = y, label = label,
+                               colour = ifelse(!is.na(p_adj) & p_adj < params$fdr, "sig", "ns")),
+                inherit.aes = FALSE, vjust = -0.25, size = 2.1) +
+      facet_wrap(~ cluster_id, scales = "free_y") +
+      scale_fill_manual(values = COL_TIMEPOINT, guide = "none") +
+      scale_colour_manual(values = c(sig = "black", ns = "grey55"), guide = "none") +
+      scale_x_discrete(labels = function(x) paste0(x, "\n(n=", as.integer(n_s[x]), ")"), drop = FALSE) +
+      scale_y_continuous(expand = expansion(mult = c(0.03, 0.08))) +
+      labs(x = NULL, y = "% abundance",
+           title = paste0(lvl_name, if (!is.null(lvl$compartment)) " (within the compartment)" else "",
+                          ": ", if (des == "paired_only") "PAIRED-ONLY tests (boxes: all samples)" else "unpaired tests",
+                          " - testDA_voom, BH-adjusted p")) +
+      theme_bw(base_size = 9) +
+      theme(strip.text = element_text(size = 7), plot.title = element_text(size = 9))
+    print(p)
+    n_cl  <- nlevels(freq$cluster_id); n_col <- min(5, ceiling(sqrt(n_cl)))
+    save_plot(p, paste0("abundance_by_timepoint_DA_", lvl_name, ".pdf"),
+              width = 2.6 * n_col + 1, height = (2.2 + 0.25 * max(br$row)) * ceiling(n_cl / n_col) + 1,
+              subdir = des)
+  }
+}
+```
+
 ## All cell types per BM sample type (common 0-100% scale)
 
 All cell types, one panel each (5 panels per row), with one box per BM sample type (normal control BM, DE, T1, T2, REL) over all samples of that type: % of all cells of the sample. Every panel uses the same 0-100% y axis. Descriptive (no tests, paired samples not joined).
@@ -573,6 +666,72 @@ if (length(rel_pat)) {
     n_cl  <- nlevels(freq$cluster_id); n_col <- ceiling(sqrt(n_cl))
     save_plot(p, paste0("relapse_patients_", lvl_name, ".pdf"),
               width = 2.2 * n_col + 2, height = 2 * ceiling(n_cl / n_col) + 1)
+  }
+}
+```
+
+## B cells and age
+
+B cells are more abundant in the BM of young children, so part of the timepoint effect on B cells could be an age effect. Using the age per BM sample of [01](01_read_data.html) (`tables/01_read_data/age_per_sample.csv`: age at diagnosis, and the age at sampling - from the metadata if it has one, otherwise estimated from the sample-ID years, ± 12 months), the % of B cells (metacluster `B cells`) among all cells and among the immune cells of each sample is plotted against age, colored by BM sample type, with Spearman's rho per BM sample type. A linear model of the arcsine-square-root-transformed proportion on BM sample type + age (patient BM samples only) gives a first look at whether the timepoint differences remain at equal age; samples of one patient are treated as independent, so its p-values are indicative only. Descriptive.
+
+```{r bcells-vs-age, fig.width = 12, fig.height = 8}
+age_file <- file.path(params$output, "tables/01_read_data/age_per_sample.csv")
+b_meta   <- grep("^B cell", levels(cells$metacluster), ignore.case = TRUE, value = TRUE)
+if (!file.exists(age_file)) {
+  cat("Age table not found (", age_file, "): render 01_read_data first.\n")
+} else if (!length(b_meta)) {
+  cat("No B-cell metacluster found.\n")
+} else {
+  age_tab <- read.csv(age_file, colClasses = c(fm_id = "character", patient_id = "character"))
+  is_b    <- as.character(cells$metacluster) %in% b_meta
+  is_imm  <- as.character(cells$metacluster) %in% immune_meta
+  bdf <- data.frame(fm_id = samples$fm_id, timepoint = samples$timepoint, patient_id = samples$patient_id,
+                    pct_B_all    = 100 * as.numeric(tapply(is_b, factor(cells$fm_id, levels = samples$fm_id), mean)),
+                    pct_B_immune = 100 * as.numeric(tapply(is_b[is_imm], factor(cells$fm_id[is_imm], levels = samples$fm_id), mean)))
+  ma <- match(bdf$fm_id, age_tab$fm_id)
+  bdf$age_at_diag   <- age_tab$age_at_diag[ma]
+  bdf$age_at_sample <- age_tab$age_at_sample[ma]
+  bdf$timepoint <- factor(bdf$timepoint, levels = intersect(TIMEPOINT_LEVELS, unique(bdf$timepoint)))
+  write.csv(bdf, file.path(table_dir, "B_cells_vs_age_per_sample.csv"), row.names = FALSE)
+
+  long <- tidyr::pivot_longer(bdf, c(age_at_diag, age_at_sample), names_to = "age", values_to = "age_months") %>%
+    tidyr::pivot_longer(c(pct_B_all, pct_B_immune), names_to = "fraction", values_to = "pct") %>%
+    filter(!is.na(age_months), !is.na(pct))
+  long$age      <- factor(long$age, levels = c("age_at_diag", "age_at_sample"),
+                          labels = c("age at diagnosis [months]", "age at sampling [months]"))
+  long$fraction <- factor(long$fraction, levels = c("pct_B_all", "pct_B_immune"),
+                          labels = c("% B cells of all cells", "% B cells of the immune cells"))
+  rho <- long %>% group_by(age, fraction, timepoint) %>%
+    summarise(n = n(), rho = if (n() >= 4) suppressWarnings(cor(age_months, pct, method = "spearman")) else NA_real_,
+              p = if (n() >= 4) suppressWarnings(cor.test(age_months, pct, method = "spearman")$p.value) else NA_real_,
+              .groups = "drop")
+  print(knitr::kable(rho, digits = 3, caption = "Spearman correlation of B-cell % with age, per BM sample type"))
+  rho_lab <- rho %>% group_by(age, fraction) %>%
+    summarise(label = paste0(timepoint, ": rho = ", ifelse(is.na(rho), "n.a.", sprintf("%.2f", rho)),
+                             " (n = ", n, ")", collapse = "\n"), .groups = "drop")
+
+  p_b <- ggplot(long, aes(age_months, pct, colour = timepoint)) +
+    geom_point(size = 1.2, alpha = 0.8) +
+    geom_smooth(method = "lm", se = FALSE, linewidth = 0.5, formula = y ~ x) +
+    geom_text(data = rho_lab, aes(x = Inf, y = Inf, label = label), inherit.aes = FALSE,
+              hjust = 1.05, vjust = 1.1, size = 2.5) +
+    facet_grid(fraction ~ age, scales = "free") +
+    scale_colour_manual(values = COL_TIMEPOINT) +
+    labs(x = NULL, y = NULL, colour = "BM sample type",
+         title = "B cells vs age (age at sampling: see 01; estimated from the sample-ID years when the metadata has none)") +
+    theme_bw(base_size = 9) + theme(plot.title = element_text(size = 9))
+  print(p_b)
+  save_plot(p_b, "B_cells_vs_age.pdf", width = 12, height = 8)
+
+  # timepoint + age, patient BM samples only (indicative)
+  for (fr in c("pct_B_all", "pct_B_immune")) for (ag in c("age_at_diag", "age_at_sample")) {
+    dd <- bdf[bdf$timepoint %in% c("DE", "T1", "T2", "REL") & !is.na(bdf[[ag]]) & !is.na(bdf[[fr]]), ]
+    if (nrow(dd) < 6 || length(unique(dd$timepoint)) < 2) next
+    dd$timepoint <- droplevels(dd$timepoint)
+    dd$y <- asin(sqrt(dd[[fr]] / 100))
+    fit <- lm(as.formula(paste("y ~ timepoint +", ag)), data = dd)
+    cat("\n", fr, " ~ BM sample type + ", ag, " (n = ", nrow(dd), " samples; reference ", levels(dd$timepoint)[1], ")\n", sep = "")
+    print(knitr::kable(summary(fit)$coefficients, digits = 4))
   }
 }
 ```
