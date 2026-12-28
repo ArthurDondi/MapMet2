@@ -57,6 +57,20 @@ params:
   # cells of ct_inv_celltype outlined in red. FALSE skips it.
   ct_inv_roi: TRUE
   ct_inv_roi_ncol: 7
+  # Granulocyte maturity states (section "Granulocyte maturity states"): example
+  # cells of the solidity classes of 04 (myeloblast / myelocyte / band cell /
+  # neutrophil). gran_n_cells = random cells per state in the gallery of all
+  # samples (0 skips the section); gran_n_cells_timepoint = per state and BM
+  # sample type (0 skips those galleries); gran_ladder_n = cells at evenly
+  # spaced solidity values (0 skips the ladder).
+  gran_n_cells: 10
+  gran_n_cells_timepoint: 5
+  gran_ladder_n: 48
+  gran_ladder_ncol: 12
+  gran_halfwidth: 15             # tile = (2 * 15 + 1) px square around the cell centroid (1 px = 1 um)
+  gran_nuclear_channel: "DNA1_Ir193_mean"
+  gran_merge_markers: !r c("DNA1_Ir193_mean", "CD15_Bi209_mean", "MPO", "CD45_Eu153_mean")
+  gran_merge_colours: !r c(DNA1 = "blue", CD15 = "yellow", MPO = "magenta", CD45 = "green")
 ---
 
 ```{r setup, include=FALSE}
@@ -716,6 +730,276 @@ if (!any(is_ct)) {
     draw_collage(paste0(base, "_plain.png"), FALSE)
     cat("\nWhole-ROI collages (", tot_w, " x ", tot_h, " px): ", basename(base), "_outlined.png / _plain.png\n", sep = "")
     rm(loaded, dat, mk); invisible(gc())
+  }
+}
+```
+
+## Granulocyte maturity states
+
+In [chapter 04](04_phenotyping.html) the cells of the granulocyte metacluster are split into four maturity states on their raw steinbock `solidity` (cell-mask area / area of its convex hull; low = lobulated or band-shaped, high = round), with the MapMetSC thresholds:
+
+```{r gran-thresholds, eval = params$gran_n_cells > 0, echo = FALSE}
+for (mapmet_cc_path in c("analysis/00_MapMet_color_code.R", "00_MapMet_color_code.R", "../analysis/00_MapMet_color_code.R"))
+  if (file.exists(mapmet_cc_path)) { source(mapmet_cc_path); break }
+gran_thr <- GRANULOCYTE_THRESHOLDS
+gran_range <- c(myeloblast  = sprintf(">= %.2f", gran_thr[["myeloblast"]]),
+                myelocyte   = sprintf("%.2f-%.2f", gran_thr[["myelocyte"]], gran_thr[["myeloblast"]]),
+                `band cell` = sprintf("%.2f-%.2f", gran_thr[["band_cell"]], gran_thr[["myelocyte"]]),
+                neutrophil  = sprintf("< %.2f", gran_thr[["band_cell"]]))
+knitr::kable(data.frame(state = names(gran_range), solidity = unname(gran_range)), row.names = FALSE)
+```
+
+Example cells of each state, to check by eye that the thresholds follow the nuclear shape:
+
+* **gallery**: `r params$gran_n_cells` random cells per state (all samples), one row per state (roundest first), in three views of the same cells:
+  * `DNA`: the nuclear channel (`r params$gran_nuclear_channel`) in grayscale (0 to its 99.9th percentile in the cell's ROI), the cell's segmentation mask outlined in red and its convex hull in cyan (solidity = mask area / hull area);
+  * `merge`: a colour merge of `r paste(sub("_.*$", "", params$gran_merge_markers), params$gran_merge_colours[sub("_.*$", "", params$gran_merge_markers)], sep = " = ", collapse = ", ")` (each 0 to its 99.9th percentile in the ROI), convex hull in cyan;
+  * `mask`: the segmentation mask only (the cell in white, its neighbours in grey) with the convex hull in red, i.e. the shape the solidity is measured on;
+* **solidity ladder**: `r params$gran_ladder_n` granulocytes at evenly spaced solidity values (0.5th to 99.5th percentile of the granulocytes, the closest cell to each value), sorted by solidity, each labelled with its solidity and state (and a bar in the state's colour under the tile), to see how the shape changes across the thresholds;
+* **per BM sample type**: `r params$gran_n_cells_timepoint` random cells per state for each BM sample type, to check a timepoint effect (see the solidity histograms per BM sample type in chapter 04).
+
+Every tile is `r 2 * params$gran_halfwidth + 1` x `r 2 * params$gran_halfwidth + 1` px (1 px = 1 µm) around the cell centroid, in the orientation of the images above; the number in the top-left corner of a gallery tile is the cell's solidity. The cells shown are listed in `<date>_granulocyte_example_cells.csv`. Output: `plots/07_generate_images/granulocyte_maturity/` (`by_timepoint/` for the per-BM-sample-type galleries).
+
+Limitations: the hull drawn is the convex hull of the corners of the mask pixels and can differ slightly from the one steinbock (scikit-image) uses; the solidity printed is always steinbock's. The cells are drawn at random, so a few may be segmentation errors or doublets that passed QC.
+
+```{r gran-select, eval = params$gran_n_cells > 0}
+gran_dir <- "granulocyte_maturity"
+gran_ct  <- as.character(spe$celltype)
+is_gran  <- !is.na(gran_ct) & gran_ct %in% GRANULOCYTE_STATES
+if (!any(is_gran)) stop("No granulocyte maturity state (", paste(GRANULOCYTE_STATES, collapse = ", "),
+                        ") among the cell types of spe_04_phenotyping.rds.")
+gran_col <- COL_CELLTYPE[GRANULOCYTE_STATES]
+gran_tp  <- intersect(TIMEPOINT_LEVELS, unique(as.character(spe$timepoint[is_gran])))
+
+gr <- data.frame(ROI = as.character(spe$sample_id[is_gran]),
+                 ObjectNumber = spe$ObjectNumber[is_gran],
+                 fm_id = spe$fm_id[is_gran], patient_id = spe$patient_id[is_gran],
+                 timepoint = as.character(spe$timepoint[is_gran]),
+                 state = factor(gran_ct[is_gran], levels = GRANULOCYTE_STATES),
+                 solidity = as.numeric(spe$solidity[is_gran]),
+                 area = if ("area" %in% colnames(colData(spe))) as.numeric(spe$area[is_gran]) else NA_real_,
+                 stringsAsFactors = FALSE)
+gr <- gr[!is.na(gr$solidity), ]
+gr$cell_key <- paste(gr$ROI, gr$ObjectNumber, sep = "#")
+print(knitr::kable(as.data.frame(table(state = gr$state)), caption = "Granulocytes per maturity state"))
+
+# n random cells per state (fewer if a state has fewer), roundest first in a row
+gran_sample <- function(d, n) {
+  do.call(rbind, lapply(split(d, d$state), function(s) {
+    if (!nrow(s)) return(NULL)
+    s <- s[sample.int(nrow(s), min(n, nrow(s))), ]
+    s[order(-s$solidity), ]
+  }))
+}
+set.seed(20261222)
+sel_gallery <- gran_sample(gr, params$gran_n_cells)
+sel_gallery$figure <- "gallery"
+sel_tp <- NULL
+if (params$gran_n_cells_timepoint > 0)
+  sel_tp <- do.call(rbind, lapply(gran_tp, function(tp) {
+    s <- gran_sample(gr[gr$timepoint == tp, ], params$gran_n_cells_timepoint)
+    if (!is.null(s)) s$figure <- paste0("timepoint_", tp)
+    s
+  }))
+# ladder: for evenly spaced solidity values, the closest cell not used yet
+# (ties broken at random through the shuffled order)
+sel_ladder <- NULL
+if (params$gran_ladder_n > 0) {
+  rng  <- stats::quantile(gr$solidity, c(0.005, 0.995), names = FALSE)
+  pool <- gr[sample.int(nrow(gr)), ]
+  pick <- integer(0)
+  for (t in seq(rng[1], rng[2], length.out = min(params$gran_ladder_n, nrow(pool)))) {
+    d <- abs(pool$solidity - t); d[pick] <- Inf
+    pick <- c(pick, which.min(d))
+  }
+  sel_ladder <- pool[pick, ]
+  sel_ladder <- sel_ladder[order(sel_ladder$solidity), ]
+  sel_ladder$figure <- "ladder"
+}
+sel_gran <- rbind(sel_gallery, sel_tp, sel_ladder)
+dir.create(file.path(plot_dir, gran_dir), recursive = TRUE, showWarnings = FALSE)
+write.csv(sel_gran[, c("figure", "state", "solidity", "area", "ROI", "fm_id", "patient_id", "timepoint", "ObjectNumber")],
+          file.path(plot_dir, gran_dir, paste0(date_prefix, "_granulocyte_example_cells.csv")), row.names = FALSE)
+message("Granulocyte examples: ", length(unique(sel_gran$cell_key)), " cells in ",
+        length(unique(sel_gran$ROI)), " ROIs")
+```
+
+```{r gran-crop, eval = params$gran_n_cells > 0}
+# Channels: nuclear + merge markers (short names resolved as above)
+gran_nuc <- unname(resolve_markers(params$gran_nuclear_channel, marker_names))
+if (is.na(gran_nuc)) stop("Nuclear channel '", params$gran_nuclear_channel, "' not among the spe channels.")
+gran_mrg <- unname(resolve_markers(params$gran_merge_markers, marker_names))
+if (anyNA(gran_mrg)) warning("Granulocyte merge markers not found (dropped): ",
+                             paste(params$gran_merge_markers[is.na(gran_mrg)], collapse = ", "))
+gran_mrg <- gran_mrg[!is.na(gran_mrg)]
+gran_mrg_cols <- setNames(unname(params$gran_merge_colours[sub("_.*$", "", gran_mrg)]), gran_mrg)
+gran_mrg_cols[is.na(gran_mrg_cols)] <- "white"
+gran_chans <- unique(c(gran_nuc, gran_mrg))
+
+# 90 degrees counter-clockwise, = EBImage::flip(EBImage::transpose(.)) used above
+gran_rot <- function(m) t(m)[, nrow(m):1, drop = FALSE]
+hw <- params$gran_halfwidth
+gran_crops <- list()
+for (roi in unique(sel_gran$ROI)) {
+  loaded <- load_image(roi)
+  dat <- EBImage::imageData(loaded$img[[1]])
+  mk  <- EBImage::imageData(loaded$masks[[1]])
+  # each channel scaled 0 .. its 99.9th percentile in the whole ROI
+  chs <- lapply(setNames(gran_chans, gran_chans), function(m) {
+    ch <- dat[, , which(channelNames(loaded$img) == m)[1]]
+    hi <- stats::quantile(ch, 0.999, names = FALSE); if (!(hi > 0)) hi <- max(ch, 1e-9)
+    pmin(pmax(ch / hi, 0), 1)
+  })
+  for (obj in unique(sel_gran$ObjectNumber[sel_gran$ROI == roi])) {
+    pix <- which(mk == obj, arr.ind = TRUE)
+    if (!nrow(pix)) { message("Cell ", obj, " not found in the mask of ", roi, " - skipped."); next }
+    cx <- round(mean(pix[, 1])); cy <- round(mean(pix[, 2]))
+    xr <- .clamp_axis(cx - hw, cx + hw, dim(mk)[1]); yr <- .clamp_axis(cy - hw, cy + hw, dim(mk)[2])
+    lab <- mk[seq(xr[1], xr[2]), seq(yr[1], yr[2])]
+    gran_crops[[paste(roi, obj, sep = "#")]] <- list(
+      cell  = gran_rot(lab == obj),
+      other = gran_rot(lab > 0 & lab != obj),
+      ch    = lapply(chs, function(v) gran_rot(v[seq(xr[1], xr[2]), seq(yr[1], yr[2])])))
+  }
+  rm(loaded, dat, mk, chs); invisible(gc())
+}
+
+# --- figure helpers: x = row, y = -column of the rotated crop ---
+gran_hex <- function(cr, view) {
+  if (view == "DNA") {
+    hex <- grDevices::grey(cr$ch[[gran_nuc]])
+  } else if (view == "merge") {
+    rgb <- array(0, c(dim(cr$cell), 3))
+    for (m in gran_mrg) {
+      col <- grDevices::col2rgb(gran_mrg_cols[[m]])[, 1] / 255
+      for (k in 1:3) rgb[, , k] <- rgb[, , k] + cr$ch[[m]] * col[k]
+    }
+    rgb <- pmin(rgb, 1)
+    hex <- grDevices::rgb(rgb[, , 1], rgb[, , 2], rgb[, , 3])
+  } else {
+    hex <- ifelse(cr$cell, "#FFFFFF", ifelse(cr$other, "#6E6E6E", "#000000"))
+  }
+  hex <- matrix(hex, nrow(cr$cell))
+  data.frame(x = as.vector(row(hex)), y = -as.vector(col(hex)), fill = as.vector(hex))
+}
+# cell outline along pixel edges (cell pixel next to a non-cell 4-neighbour)
+gran_edges <- function(cm) {
+  p <- which(cm, arr.ind = TRUE); i <- p[, 1]; j <- p[, 2]
+  pad <- matrix(FALSE, nrow(cm) + 2, ncol(cm) + 2); pad[2:(nrow(cm) + 1), 2:(ncol(cm) + 1)] <- cm
+  nb <- function(di, dj) pad[cbind(i + 1 + di, j + 1 + dj)]
+  rbind(data.frame(x = i - .5, xend = i - .5, y = -j - .5, yend = -j + .5)[!nb(-1, 0), ],
+        data.frame(x = i + .5, xend = i + .5, y = -j - .5, yend = -j + .5)[!nb( 1, 0), ],
+        data.frame(x = i - .5, xend = i + .5, y = -j + .5, yend = -j + .5)[!nb(0, -1), ],
+        data.frame(x = i - .5, xend = i + .5, y = -j - .5, yend = -j - .5)[!nb(0,  1), ])
+}
+# convex hull of the corners of the cell's pixels, closed
+gran_hull <- function(cm) {
+  p <- which(cm, arr.ind = TRUE)
+  x <- c(p[, 1] - .5, p[, 1] + .5, p[, 1] - .5, p[, 1] + .5)
+  y <- c(-p[, 2] - .5, -p[, 2] - .5, -p[, 2] + .5, -p[, 2] + .5)
+  h <- grDevices::chull(x, y); h <- c(h, h[1])
+  data.frame(x = x[h], y = y[h])
+}
+# Cells of `sel` as tiles of `view`: "grid" = one row per state, "wrap" = in
+# the order of `sel`, solidity and state in the strip and a state-colour bar.
+gran_plot <- function(sel, view, layout = c("grid", "wrap"), ncol = 12, title = NULL) {
+  layout <- match.arg(layout)
+  sel <- sel[sel$cell_key %in% names(gran_crops), ]
+  if (!nrow(sel)) return(NULL)
+  if (layout == "grid") {
+    sel$col   <- stats::ave(seq_len(nrow(sel)), sel$state, FUN = seq_along)
+    lv        <- paste0(GRANULOCYTE_STATES, "\n", gran_range[GRANULOCYTE_STATES])
+    sel$panel <- factor(paste0(sel$state, "\n", gran_range[as.character(sel$state)]), levels = lv)
+  } else {
+    lv        <- sprintf("%02d: %.3f\n%s", seq_len(nrow(sel)), sel$solidity, sel$state)
+    sel$panel <- factor(lv, levels = lv)
+  }
+  sel$id <- seq_len(nrow(sel))
+  per_cell <- function(f) do.call(rbind, lapply(sel$id, function(k) {
+    d <- f(gran_crops[[sel$cell_key[k]]]); if (!nrow(d)) return(NULL)
+    cbind(d, sel[rep(k, nrow(d)), c("id", "panel", if (layout == "grid") "col", "state", "solidity")])
+  }))
+  ras <- per_cell(function(cr) gran_hex(cr, view))
+  hul <- per_cell(function(cr) gran_hull(cr$cell))
+  n <- nrow(gran_crops[[sel$cell_key[1]]]$cell); m <- ncol(gran_crops[[sel$cell_key[1]]]$cell)
+  p <- ggplot(ras, aes(x, y)) +
+    geom_raster(aes(fill = fill)) +
+    scale_fill_identity() +
+    geom_path(data = hul, aes(group = id), colour = if (view == "mask") "red" else "cyan", linewidth = 0.3)
+  if (view == "DNA")
+    p <- p + geom_segment(data = per_cell(function(cr) gran_edges(cr$cell)),
+                          aes(xend = xend, yend = yend), colour = "red", linewidth = 0.3)
+  if (layout == "grid") {
+    p <- p + geom_text(data = transform(sel, x = 1, y = -1), aes(label = sprintf("%.3f", solidity)),
+                       hjust = 0, vjust = 1, colour = "white", size = 2.2) +
+      facet_grid(panel ~ col, switch = "y")
+  } else {
+    bar <- transform(sel, xmin = 0.5, xmax = n + 0.5, ymin = -m - 3.5, ymax = -m - 0.5,
+                     fill = unname(gran_col[as.character(state)]))
+    p <- p + geom_rect(data = bar, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax, fill = fill),
+                       inherit.aes = FALSE) +
+      facet_wrap(~ panel, ncol = ncol)
+  }
+  p + coord_equal(expand = FALSE) +
+    labs(title = title,
+         subtitle = switch(view,
+           DNA   = paste0(sub("_mean$", "", gran_nuc), " (grayscale, 0 to the ROI's 99.9th percentile); red: cell mask; cyan: convex hull"),
+           merge = paste0(paste(sub("_.*$", "", gran_mrg), gran_mrg_cols[gran_mrg], sep = " = ", collapse = ", "),
+                          " (each 0 to the ROI's 99.9th percentile); cyan: convex hull"),
+           mask  = "segmentation mask: the cell in white, neighbouring cells in grey; red: convex hull")) +
+    theme_void() +
+    theme(strip.text = element_text(size = 7), strip.text.y.left = element_text(angle = 0, size = 8),
+          panel.spacing = unit(1, "mm"), plot.title = element_text(size = 10),
+          plot.subtitle = element_text(size = 7),
+          plot.background = element_rect(fill = "white", colour = NA))
+}
+gran_size <- function(sel) {
+  c(width  = 0.75 * max(table(droplevels(sel$state))) + 1.3,
+    height = 0.8 * nlevels(droplevels(sel$state)) + 0.9)
+}
+```
+
+### Gallery (all samples)
+```{r gran-gallery, eval = params$gran_n_cells > 0, fig.width = 10, fig.height = 4.5}
+for (view in c("DNA", "merge", "mask")) {
+  p <- gran_plot(sel_gallery, view, "grid",
+                 title = paste0("Granulocyte maturity states: ", params$gran_n_cells, " random cells per state (all samples)"))
+  if (is.null(p)) next
+  print(p)
+  sz <- gran_size(sel_gallery)
+  save_plot(p, file.path(gran_dir, paste0("granulocyte_states_gallery_", view, ".png")),
+            width = sz[["width"]], height = sz[["height"]])
+}
+```
+
+### Solidity ladder
+```{r gran-ladder, eval = params$gran_n_cells > 0 && params$gran_ladder_n > 0, fig.width = 10, fig.height = 6}
+for (view in c("DNA", "mask")) {
+  p <- gran_plot(sel_ladder, view, "wrap", ncol = params$gran_ladder_ncol,
+                 title = paste0("Granulocytes at evenly spaced solidity values (thresholds ",
+                                paste(sprintf("%.2f", sort(GRANULOCYTE_THRESHOLDS)), collapse = " / "),
+                                "); bar: state, ", paste(names(gran_col), collapse = " / ")))
+  if (is.null(p)) next
+  print(p)
+  save_plot(p, file.path(gran_dir, paste0("granulocyte_solidity_ladder_", view, ".png")),
+            width = 0.85 * params$gran_ladder_ncol + 0.4,
+            height = 1.05 * ceiling(nrow(sel_ladder) / params$gran_ladder_ncol) + 0.9)
+}
+```
+
+### Per BM sample type
+```{r gran-by-timepoint, eval = params$gran_n_cells > 0 && params$gran_n_cells_timepoint > 0, fig.width = 8, fig.height = 4.5}
+for (tp in gran_tp) {
+  s <- sel_tp[sel_tp$figure == paste0("timepoint_", tp), ]
+  if (is.null(s) || !nrow(s)) next
+  for (view in c("DNA", "mask")) {
+    p <- gran_plot(s, view, "grid",
+                   title = paste0(tp, ": ", params$gran_n_cells_timepoint, " random granulocytes per maturity state"))
+    if (is.null(p)) next
+    if (view == "DNA") print(p)
+    sz <- gran_size(s)
+    save_plot(p, file.path(gran_dir, "by_timepoint", paste0("granulocyte_states_", tp, "_", view, ".png")),
+              width = sz[["width"]], height = sz[["height"]])
   }
 }
 ```

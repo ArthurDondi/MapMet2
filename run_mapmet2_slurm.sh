@@ -67,7 +67,7 @@ INTERMEDIARY="${MAPMET2_INTERMEDIARY:-$OUTPUT/R_intermediary}"
 # Optional: MapMetSC's annotated object, used as the SingleR reference for the
 # label transfer in 04_phenotyping. Leave empty to skip the transfer.
 REFERENCE="${MAPMET2_REFERENCE:-$DATA/Publication/output/spe_04_phenotyping.rds}"
-# First step to render (01-07). Empty = the start_from default in
+# First step to render (01-08). Empty = the start_from default in
 # run_analysis.R; set at submit time to override it (MAPMET2_START_FROM=04 sbatch ...).
 START_FROM="${MAPMET2_START_FROM:-}"
 # ----------------------------------------------------------------------------
