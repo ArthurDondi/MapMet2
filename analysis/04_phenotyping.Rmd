@@ -463,7 +463,7 @@ report_skipped(skipped, "per-cluster")
 
 As in MapMetSC, phenograph clusters that mix two cell types are split into two components by a Gaussian mixture model on selected markers. Here, in the k = 15 clustering, cluster 39 is split on MPO, CD15, GD2 and CD56, and cluster 32 on CD14 and CD274 (PD-L1); their second components get the next free k = 15 cluster numbers (39 first, then 32). The split is set in `subcluster_map` / `marker_map` below. For every k, `pg_clusters_k<k>` holds the final clusters (phenograph clusters plus the GMM subclusters).
 
-**Pooled splits** (`pooled_map`): a population spread over several clusters is retrieved by pooling these clusters and fitting one GMM on their cells, so that they share one threshold. The cells of the component with the highest mean of the `positive` marker get a new cluster number; all other cells keep their cluster. CD11c is expressed in k = 15 clusters 9, 32 (after its CD14 / CD274 split) and 2, so these three are pooled and split on CD11c: the CD11c+ cells form the next free k = 15 cluster (after the two splits above). Their split is shown below as CD11c histograms per source cluster, the number of cells moved per cluster and a single-cell heatmap. In the annotation workbook, the new cluster is added to annotate; the source clusters keep their annotation (comment `CD11c+ cells moved to <new> - check`).
+**Pooled splits** (`pooled_map`): a population spread over several clusters is retrieved by pooling these clusters and fitting one GMM on their cells, so that they share one threshold. The cells of the component with the highest mean of the `positive` marker get a new cluster number; all other cells keep their cluster. CD11c is expressed in k = 15 clusters 9, 32 and 52 (the two parts of the CD14 / CD274 split of 32) and 2, so these four are pooled and split on CD11c: the CD11c+ cells form the next free k = 15 cluster (after the two splits above). Their split is shown below as CD11c histograms per source cluster, the number of cells moved per cluster and a single-cell heatmap. In the annotation workbook, the new cluster is added to annotate; the source clusters keep their annotation (comment `CD11c+ cells moved to <new> - check`).
 
 ```{r gmm-subclustering}
 set.seed(221228)
@@ -540,7 +540,8 @@ knitr::kable(data.frame(k = gmm_k, cluster = names(subcluster_map), new = unlist
 # marker whose highest-mean component is the retrieved population; G: number of
 # GMM components (only the highest one moves to `new`).
 pooled_map <- list(
-  "CD11c+" = list(clusters = c("9", "32", "2"), new = as.character(max_lab + 3L),
+  # 32 and its CD14 / CD274 subcluster (subcluster_map[["32"]], 52)
+  "CD11c+" = list(clusters = c("9", "32", subcluster_map[["32"]], "2"), new = as.character(max_lab + 3L),
                   markers = c("CD11c_"), positive = "CD11c_", G = 2)
 )
 
@@ -1016,7 +1017,7 @@ if (length(gmm_new_from) && template_annotated) {
     for (cl in gmm_pooled_new) {
       sub_tab$comments[sub_tab$cluster == cl] <- paste0("pooled GMM split of ",
                                                         paste(gmm_new_from[[cl]], collapse = ", "), " - to annotate")
-      src <- sub_tab$cluster %in% gmm_new_from[[cl]] & !sub_tab$cluster %in% names(subcluster_map)
+      src <- sub_tab$cluster %in% gmm_new_from[[cl]] & !sub_tab$cluster %in% c(names(subcluster_map), unlist(subcluster_map))
       sub_tab$comments[src] <- paste0(names(pooled_map)[gmm_pooled_new == cl], " cells moved to ", cl, " - check")
     }
     writexl::write_xlsx(c(list(annotations_after_subclustering = sub_tab), old), sub_file)

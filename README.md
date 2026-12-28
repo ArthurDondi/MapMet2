@@ -173,7 +173,7 @@ tested route.
    population spread over several clusters: their cells are pooled and split by
    one GMM, and the component with the highest mean of the `positive` marker
    gets a new cluster number; currently the CD11c+ cells of k = 15 clusters 9,
-   32 (after its split) and 2, split on CD11c, form the next free number (53 if
+   32 and 52 (the two parts of 32's CD14 / CD274 split) and 2, split on CD11c, form the next free number (53 if
    the raw clusters go up to 50). Its CD11c histograms per source cluster, the
    cells moved (`tables/04_phenotyping/gmm_pooled_splits.csv`) and a heatmap are
    in 04. In the workbook only the new cluster is added to annotate; the source
